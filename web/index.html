@@ -11,25 +11,30 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28"><span>LaneFix</span></a>
+  <a class="brand" href="./"><img src="favicon.svg" alt="" width="30" height="30"><span>LaneFix</span></a>
   <button class="lang" id="langBtn" type="button"></button>
 </header>
+<div class="rope" aria-hidden="true"></div>
 
 <main>
   <section id="intro">
     <h1 data-i18n="tagline"></h1>
     <p class="lead" data-i18n="lead"></p>
 
+    <p class="msg info" id="mobileHint" data-i18n="mobileHint" hidden></p>
+
     <label class="drop" id="drop">
-      <input type="file" id="fileInput" accept=".fit,.FIT,application/octet-stream" hidden>
-      <span class="drop-ico" aria-hidden="true">🏊</span>
-      <span class="drop-main" data-i18n="drop"></span>
+      <!-- Nur optisch versteckt: so bleibt die Auswahl per Tastatur und Screenreader erreichbar -->
+      <input class="sr-only" type="file" id="fileInput" accept=".fit,.FIT,application/octet-stream">
+      <svg class="drop-mark" viewBox="0 0 64 40" aria-hidden="true"><path d="M4 8h56M4 32h56" class="rope-line"/><path d="M10 22c7-7 11-7 18 0s11 7 18 0" class="wave"/><path d="M50 12v20M46 12h8M46 32h8" class="wall"/></svg>
+      <span class="drop-main" id="dropMain" data-i18n="drop"></span>
       <span class="drop-sub"><span data-i18n="dropOr"></span> <span class="btn-link" data-i18n="choose"></span></span>
+      <span class="drop-status" id="loadStatus" role="status" aria-live="polite"></span>
     </label>
-    <p class="note"><span aria-hidden="true">🔒</span> <span data-i18n="privacy"></span></p>
+    <p class="trust"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 9V6.5a4.5 4.5 0 0 1 9 0V9"/><rect x="3.5" y="9" width="13" height="8.5" rx="2"/></svg><span data-i18n="privacy"></span></p>
     <p class="msg err" id="loadErr" role="alert" hidden></p>
 
-    <details class="how" id="howGet">
+    <details class="how" id="howGet" open>
       <summary data-i18n="howGetTitle"></summary>
       <ol data-i18n-list="howGet"></ol>
     </details>
@@ -49,15 +54,15 @@
     <div class="card">
       <div class="card-head">
         <h2 data-i18n="chartTitle"></h2>
-        <div class="seg" role="tablist" id="chartSeg">
-          <button type="button" role="tab" data-view="before" aria-selected="true" data-i18n="before"></button>
-          <button type="button" role="tab" data-view="after" aria-selected="false" data-i18n="after"></button>
+        <div class="seg" role="group" id="chartSeg" data-i18n-label="chartViews">
+          <button type="button" data-view="before" aria-pressed="true" data-i18n="before"></button>
+          <button type="button" data-view="after" aria-pressed="false" data-i18n="after"></button>
         </div>
       </div>
       <div class="chart" id="chart"></div>
       <div class="chart-foot">
         <span class="hint" id="chartHint"></span>
-        <button class="btn-link small" id="tableBtn" type="button" data-i18n="chartTable"></button>
+        <button class="btn-link small" id="tableBtn" type="button" aria-expanded="false" aria-controls="tableWrap"></button>
       </div>
       <div class="table-wrap" id="tableWrap" hidden></div>
     </div>
@@ -68,25 +73,32 @@
       <div class="list" id="findings"></div>
     </div>
 
-    <div class="card" id="strokeCard" hidden>
-      <h2 data-i18n="strokeTitle"></h2>
+    <details class="card secondary" id="strokeCard" hidden>
+      <summary><span class="sum-title" data-i18n="strokeTitle"></span> <span class="sum-note" id="strokeNote"></span></summary>
       <p class="hint" data-i18n="strokeHint"></p>
       <div class="list" id="strokeRows"></div>
-    </div>
+      <button class="btn-link small" id="strokeMore" type="button" hidden></button>
+      <div class="list" id="strokeRest" hidden></div>
+    </details>
 
     <div class="actionbar">
-      <span id="summary"></span>
+      <p class="msg err" id="fixErr" role="alert" hidden></p>
+      <span id="summary" aria-live="polite"></span>
       <button class="btn primary" id="exportBtn" type="button" data-i18n="export" disabled></button>
     </div>
   </section>
 
   <section id="done" hidden>
     <div class="card done">
-      <h2 data-i18n="doneTitle"></h2>
+      <h2 tabindex="-1" data-i18n="doneTitle"></h2>
       <p id="doneFile"></p>
+      <p class="msg safe" data-i18n="doneSafe"></p>
       <ol data-i18n-list="doneSteps"></ol>
-      <p class="msg warn" data-i18n="doneWarn"></p>
-      <button class="btn" id="anotherBtn" type="button" data-i18n="another"></button>
+      <p class="done-end" data-i18n="doneEnd"></p>
+      <div class="done-actions">
+        <button class="btn" id="backBtn" type="button" data-i18n="backToFix"></button>
+        <button class="btn ghost" id="anotherBtn" type="button" data-i18n="another"></button>
+      </div>
     </div>
   </section>
 
@@ -96,6 +108,7 @@
   </section>
 </main>
 
+<div class="rope" aria-hidden="true"></div>
 <footer>
   <nav>
     <span id="privacyWrap" hidden><a href="" id="privacyLinkA" data-i18n="privacyLink"></a><span aria-hidden="true"> · </span></span>

@@ -25,7 +25,7 @@ let t = makeT(lang);
 const S = {
   name: "", buf: null, device: null,
   findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
-  before: null, after: null, res: null, view: "before",
+  before: null, after: null, res: null, view: "before", changed: new Set(), showAllStrokes: false,
 };
 
 // =====================================================================
@@ -79,6 +79,9 @@ const hms = sec => {
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
 };
 const strokeName = s => (s != null && t("strokes")[s]) || "–";
+// Tempo pro 100 m als m:ss
+const mss = sec => { sec = Math.round(sec); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); };
+const MOBILE = matchMedia("(pointer: coarse) and (max-width: 820px)");
 
 // =====================================================================
 //  Texte
@@ -92,7 +95,11 @@ function applyI18n() {
     el.innerHTML = t(el.dataset.i18nList).map(li => `<li>${li}</li>`).join("");
   });
   $("faqList").innerHTML = t("faq").map(([q, a], i) => i === 2 && !STATS_URL ? [q, t("faqDataNoStats")] : [q, a]).map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("");
+  document.querySelectorAll("[data-i18n-label]").forEach(el => el.setAttribute("aria-label", t(el.dataset.i18nLabel)));
   $("langBtn").textContent = t("langSwitch");
+  $("langBtn").lang = LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
+  $("mobileHint").hidden = !MOBILE.matches;
+  updateTableBtn();
   if (SOURCE_URL) { $("sourceLink").href = SOURCE_URL; $("sourceWrap").hidden = false; }
   if (PRIVACY_URL) { $("privacyLinkA").href = PRIVACY_URL; $("privacyWrap").hidden = false; }
   if (S.buf) render();
@@ -101,18 +108,31 @@ function applyI18n() {
 // =====================================================================
 //  Datei laden
 // =====================================================================
-function showError(code, vars) {
-  const box = $("loadErr");
-  box.textContent = t("err." + code, vars) || t("err.corrupt");
-  box.hidden = false;
+// Fehler beim Laden erscheinen unter der Ablagefläche, Fehler der Vorschau in der Aktionsleiste
+function showError(code, box = "loadErr") {
+  $(box).textContent = t("err." + code) || t("err.corrupt");
+  $(box).hidden = false;
 }
+
+const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
 async function loadFile(file) {
   if (!file) return;
   $("loadErr").hidden = true;
   if (file.size > MAX_BYTES) { showError("too_big"); track("file", { status: "too_big" }); return; }
-  const buf = await file.arrayBuffer();
-  handleBuffer(file.name, buf);
+  $("loadStatus").textContent = t("loading");
+  $("drop").classList.add("busy");
+  try {
+    const buf = await file.arrayBuffer();
+    await nextFrame();                     // Ladehinweis erst zeichnen, dann rechnen
+    handleBuffer(file.name, buf);
+  } catch (e) {
+    console.error(e);
+    showError("corrupt");
+  } finally {
+    $("loadStatus").textContent = "";
+    $("drop").classList.remove("busy");
+  }
 }
 
 function handleBuffer(name, buf) {
@@ -155,6 +175,7 @@ function handleBuffer(name, buf) {
   });
 
   $("intro").hidden = true; $("done").hidden = true; $("result").hidden = false;
+  S.showAllStrokes = false;
   recompute();
   window.scrollTo({ top: 0 });
 }
@@ -185,14 +206,17 @@ function selectedPicks() {
 // Struktur, die Korrektur verändert die Records.
 function recompute() {
   const picks = selectedPicks();
-  S.res = null; S.after = null;
+  S.res = null; S.after = null; S.changed = new Set();
+  $("fixErr").hidden = true;
   if (picks.length || S.lapStrokes.size) {
     try {
       S.res = core.performTurnFix(core.analyzeSwim(core.parseFitFull(S.buf)), picks, S.lapStrokes);
       S.after = model(core.parseFitFull(S.res.bytes.buffer));
+      S.changed = changedLengths(S.before.lengths, S.after.lengths);
     } catch (e) {
       console.error(e);
-      showError("fix", { msg: e.message });
+      S.res = null; S.after = null;
+      showError("fix", "fixErr");
       track("error", { where: "preview" });
     }
   }
@@ -216,18 +240,24 @@ function renderHead() {
   $("fileName").textContent = S.name;
   const d = S.device;
   const watch = d && d.manufacturer === core.MANUFACTURER_GARMIN ? "Garmin" : t("unknownDevice");
-  $("fileDev").textContent = `${t("device")}: ${watch}` + (d && d.firmware ? ` · ${t("firmware")} ${d.firmware.toFixed(2)}` : "");
+  $("fileDev").textContent = [`${t("device")}: ${watch}`, t("poolOf", { n: nf(0, 1).format(S.before.poolLen) }),
+    hms(S.before.sum.stats.elapsed)].join(" · ");
+}
+
+// Kennzahl mit Wert vorher und - wenn sich etwas ändert - nachher
+function tile(k, v, va, title = "") {
+  const after = va != null && va !== v ? `<div class="d chg">→ ${va}</div>` : `<div class="d">&nbsp;</div>`;
+  return `<div class="tile"${title ? ` title="${esc(title)}"` : ""}><div class="k">${k}</div><div class="v">${v}</div>${after}</div>`;
 }
 
 function renderTiles() {
-  const b = S.before, a = S.after;
-  const tile = (k, v, va) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div>` +
-    (va != null && va !== v ? `<div class="d chg">→ ${va}</div>` : `<div class="d">&nbsp;</div>`) + `</div>`;
+  const b = S.before.sum.stats, a = S.after?.sum.stats;
+  const swolf = st => nf(0, 0).format(st.avgSwolf);
   $("tiles").innerHTML =
-    tile(t("distance"), fmt.m(b.sum.stats.dist), a ? fmt.m(a.sum.stats.dist) : null) +
-    tile(t("lengths"), fmt.n(b.lengths.length), a ? fmt.n(a.lengths.length) : null) +
-    tile(t("pool"), fmt.m(b.poolLen)) +
-    tile(t("time"), hms(b.sum.stats.elapsed));
+    tile(t("distance"), fmt.m(b.dist), a ? fmt.m(a.dist) : null) +
+    tile(t("lengths"), fmt.n(S.before.lengths.length), S.after ? fmt.n(S.after.lengths.length) : null) +
+    tile(t("pace"), mss(b.avgPace), a ? mss(a.avgPace) : null) +
+    tile(t("swolf"), swolf(b), a ? swolf(a) : null, t("swolfHint"));
 }
 
 // Bahnen, die eine Fundstelle betreffen
@@ -237,30 +267,52 @@ function flaggedIdx() {
   return set;
 }
 
+// Bahnen der Nachher-Ansicht, die es vorher so nicht gab: beide Listen der
+// Reihe nach vergleichen und nach einer Abweichung wieder aufsetzen.
+function changedLengths(before, after) {
+  const same = (a, b) => a && b && Math.abs(a.dur - b.dur) < 0.01 && a.strokes === b.strokes && a.stroke === b.stroke;
+  const changed = new Set();
+  let i = 0;
+  after.forEach(l => {
+    if (same(before[i], l)) { i++; return; }
+    changed.add(l.idx);
+    const next = [1, 2, 3].map(k => i + k).find(k => same(before[k], l));
+    if (next != null) i = next + 1;
+  });
+  return changed;
+}
+
+function chartHint(showAfter, flags) {
+  if (showAfter) return t("chartAfterHint");
+  if (!flags.size) return "";
+  return S.after ? t("chartHint") : t("chartHint") + " " + t("chartPickHint");
+}
+
 function renderChart() {
-  const seg = $("chartSeg");
-  seg.querySelectorAll("button").forEach(b => {
-    b.setAttribute("aria-selected", String(b.dataset.view === S.view));
+  $("chartSeg").querySelectorAll("button").forEach(b => {
+    b.setAttribute("aria-pressed", String(b.dataset.view === S.view));
     if (b.dataset.view === "after") b.disabled = !S.after;
   });
   const showAfter = S.view === "after" && S.after;
   const data = showAfter ? S.after.lengths : S.before.lengths;
   const flags = showAfter ? new Set() : flaggedIdx();
-  $("chartHint").textContent = showAfter ? t("chartAfterHint") : (flags.size ? t("chartHint") : "");
-  drawBars($("chart"), data, flags);
-  if (!$("tableWrap").hidden) renderTable(data, flags);
+  const marked = showAfter ? S.changed : flags;
+  // Gleicher Maßstab vorher und nachher, sonst springt die Skala beim Umschalten
+  const maxDur = Math.max(...S.before.lengths.map(d => d.dur), ...(S.after ? S.after.lengths.map(d => d.dur) : []));
+  $("chartHint").textContent = chartHint(showAfter, flags);
+  drawBars($("chart"), data, { marked, cls: showAfter ? "fixed" : "flag", maxDur });
+  if (!$("tableWrap").hidden) renderTable(data, marked, showAfter ? "fixed" : "flag");
 }
 
-// Ein Wert, ein Balken pro Bahn; Fundstellen in Signalfarbe mit Marker darüber.
-// Lücken trennen die Intervalle.
-function drawBars(host, data, flags) {
+// Ein Wert, ein Balken pro Bahn; markierte Bahnen (Fundstellen vorher,
+// Änderungen nachher) in eigener Farbe mit Marker darüber. Lücken trennen die Intervalle.
+function drawBars(host, data, { marked: flags, cls, maxDur }) {
   const W = host.clientWidth || 600, H = host.clientHeight || 220;
   const padL = 34, padR = 4, padT = 22, padB = 4;
   const plotW = W - padL - padR, plotH = H - padT - padB, base = padT + plotH;
   const n = data.length;
   if (!n) { host.innerHTML = ""; return; }
 
-  const maxDur = Math.max(...data.map(d => d.dur));
   const step = [5, 10, 15, 20, 30, 60, 120].find(s => maxDur / s <= 5) || 300;
   const top = Math.ceil(maxDur / step) * step;
   const y = v => base - v / top * plotH;
@@ -270,37 +322,51 @@ function drawBars(host, data, flags) {
   const bw = Math.max(1, (plotW - (n - 1) * gap - breaks * breakGap) / n);
   const r = Math.min(4, bw / 2);
 
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("chartTitle"))}">`;
+  const list = data.filter(d => flags.has(d.idx)).map(d => d.no).join(", ");
+  const label = t("chartAria", { n }) + (list ? ", " + t("chartAriaFlag", { list }) : "");
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
   for (let v = 0; v <= top; v += step) {
     svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>` +
-      `<text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+      `<text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v}${v === top ? " s" : ""}</text>`;
   }
-  let x = padL, lastMarkX = -Infinity;
-  const marks = [];
+  let x = padL;
+  const marks = [], centers = [];
   data.forEach((d, i) => {
     if (i && d.lap !== data[i - 1].lap) x += breakGap;
     const yy = Math.min(y(d.dur), base - 1), h = base - yy, rr = Math.min(r, h);
     const flag = flags.has(d.idx);
-    svg += `<path class="bar${flag ? " flag" : ""}" data-idx="${d.idx}" d="M${x},${base}V${yy + rr}` +
+    svg += `<path class="bar${flag ? " " + cls : ""}" data-idx="${d.idx}" d="M${x},${base}V${yy + rr}` +
       `Q${x},${yy} ${x + rr},${yy}H${x + bw - rr}Q${x + bw},${yy} ${x + bw},${yy + rr}V${base}Z"/>`;
-    svg += `<rect class="hit" data-i="${i}" x="${x - gap / 2}" y="${padT - 20}" width="${bw + gap}" height="${plotH + 20}"/>`;
+    centers.push(x + bw / 2);
     if (flag) marks.push({ cx: x + bw / 2, yy, no: d.no });
     x += bw + gap;
   });
-  // Marker immer, Beschriftung nur wo Platz ist
+  svg += markers(marks, cls) + `</svg>`;
+  host.innerHTML = svg;
+  bindChartTip(host, data, centers, W, flags);
+}
+
+// Marker immer, Beschriftung nur wo Platz ist
+function markers(marks, cls) {
+  let out = "", lastX = -Infinity;
   for (const m of marks) {
-    svg += `<path class="mark" d="M${m.cx - 4},${m.yy - 9}h8l-4,6z"/>`;
-    if (m.cx - lastMarkX > 26) {
-      svg += `<text class="mark-label" x="${m.cx}" y="${m.yy - 12}" text-anchor="middle">${m.no}</text>`;
-      lastMarkX = m.cx;
+    out += `<path class="mark ${cls}" d="M${m.cx - 4},${m.yy - 9}h8l-4,6z"/>`;
+    if (m.cx - lastX > 26) {
+      out += `<text class="mark-label" x="${m.cx}" y="${m.yy - 12}" text-anchor="middle">${m.no}</text>`;
+      lastX = m.cx;
     }
   }
-  svg += `</svg>`;
-  host.innerHTML = svg;
+  return out;
+}
+
+// Tooltip zur nächstgelegenen Bahn - auch dünne Balken lassen sich so am Handy treffen
+function bindChartTip(host, data, centers, W, flags) {
   host.onpointermove = host.onpointerdown = ev => {
-    const hit = ev.target.closest && ev.target.closest(".hit");
-    if (!hit) return hideTip();
-    const d = data[+hit.dataset.i];
+    const box = host.getBoundingClientRect();
+    const px = (ev.clientX - box.left) * W / box.width;
+    let i = 0;
+    centers.forEach((c, k) => { if (Math.abs(c - px) < Math.abs(centers[i] - px)) i = k; });
+    const d = data[i];
     const f = flags.has(d.idx) ? S.findings.find(f => f.idx === d.idx || f.idx2 === d.idx) : null;
     showTip(ev, `<b>${t("tipLength", { n: d.no })}</b> · ${t("lap", { n: d.lapNo })}<br>` +
       `${fmt.s(d.dur)}` + (d.strokes != null ? ` · ${t("strokesN", { n: d.strokes })}` : "") +
@@ -320,8 +386,14 @@ function showTip(ev, html) {
 }
 function hideTip() { $("tip").hidden = true; }
 
-function renderTable(data, flags) {
-  const rows = data.map(d => `<tr class="${flags.has(d.idx) ? "flag" : ""}"><td>${d.no}</td>` +
+function updateTableBtn() {
+  const open = !$("tableWrap").hidden;
+  $("tableBtn").textContent = t(open ? "chartTableHide" : "chartTable");
+  $("tableBtn").setAttribute("aria-expanded", String(open));
+}
+
+function renderTable(data, flags, cls) {
+  const rows = data.map(d => `<tr class="${flags.has(d.idx) ? cls : ""}"><td>${d.no}</td>` +
     `<td>${d.lapNo}</td><td>${nf(1, 1).format(d.dur)}</td>` +
     `<td>${d.strokes ?? "–"}</td><td>${strokeName(d.stroke)}</td></tr>`).join("");
   $("tableWrap").innerHTML = `<table><thead><tr><th>${t("colLength")}</th><th>${t("colLap")}</th>` +
@@ -335,13 +407,15 @@ function findingCard(f) {
   const detail = (f.kind === "merge" ? t("detailPhantom") : t("detailMissed"))(f, fmt);
   const action = f.kind === "merge"
     ? `<span>${t("mergeAction")}</span>`
-    : `<label>${t("splitInto")} <input type="number" min="2" max="8" value="${p.parts}" data-parts="${f.key}"> ${t("splitLengths")}</label>`;
+    : `<label>${t("splitInto")} <input type="number" min="2" max="8" value="${p.parts}" data-parts="${f.key}"` +
+      ` aria-describedby="help-${f.key}"> ${t("splitLengths")}</label><span class="help" id="help-${f.key}">${t("splitHelp")}</span>`;
+  const at = t("at", { m: fmt.m((no.get(f.idx) - 1) * S.before.poolLen) });
   return `<div class="item${p.on ? " on" : ""}" data-key="${f.key}" data-idx="${f.idx}">
     <input type="checkbox" id="pick-${f.key}" ${p.on ? "checked" : ""} data-pick="${f.key}">
     <label class="head" for="pick-${f.key}"><span class="kind">${t(f.kind === "merge" ? "phantom" : "missed")}</span>
       · ${head} · ${t("lap", { n: S.before.lapNo.get(f.lapIdx) })} · ${strokeName(f.stroke)}
       <span class="badge ${f.conf}">${t(f.conf)}</span></label>
-    <div class="sub">${detail}</div>
+    <div class="sub">${at} · ${detail}</div>
     <div class="sub">${t("basis")[f.basis] || ""}</div>
     <div class="act">${action}</div>
   </div>`;
@@ -367,20 +441,39 @@ function renderFindings() {
 
 // Auswahl nur echter Schwimmstile, keine Sammelwerte
 const STROKE_CHOICES = [0, 1, 2, 3];
+// Ab diesem Anteil des häufigsten Stils gilt ein gemischtes Intervall als vermutlicher Fehler
+const STROKE_MAJORITY = 0.75;
+
+// Vorschlag: Intervall mit Fundstelle oder mit klar überwiegendem Stil.
+// Gleichmäßig gemischte Intervalle (Lagen, Technik) sind meist gewollt.
+function isStrokeSuggestion(row) {
+  if (S.findings.some(f => f.lapIdx === row.lapIdx)) return true;
+  return Math.max(...row.counts.values()) / row.n >= STROKE_MAJORITY;
+}
+
+function strokeRow(row) {
+  const mix = [...row.counts].sort((a, b) => b[1] - a[1]).map(([s, c]) => `${c}× ${strokeName(s)}`).join(" · ");
+  const cur = S.lapStrokes.get(row.lapIdx), lapName = t("lap", { n: S.before.lapNo.get(row.lapIdx) });
+  const opts = STROKE_CHOICES.map(s => `<option value="${s}" ${cur === s ? "selected" : ""}>${strokeName(s)}</option>`).join("");
+  return `<div class="item stroke${cur != null ? " on" : ""}">
+    <div class="head">${lapName} · ${row.n} ${t("lengths")}</div>
+    <div class="sub">${t("detected")}: ${mix}</div>
+    <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(lapName)}">
+      <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
+}
 
 function renderStrokes() {
-  $("strokeCard").hidden = !S.rows.length;
-  $("strokeRows").innerHTML = S.rows.map(row => {
-    const mix = [...row.counts].sort((a, b) => b[1] - a[1]).map(([s, c]) => `${c}× ${strokeName(s)}`).join(" · ");
-    const cur = S.lapStrokes.get(row.lapIdx);
-    const opts = STROKE_CHOICES.map(s => `<option value="${s}" ${cur === s ? "selected" : ""}>${strokeName(s)}</option>`).join("");
-    return `<div class="item stroke${cur != null ? " on" : ""}">
-      <div class="head">${t("lap", { n: S.before.lapNo.get(row.lapIdx) })} · ${row.n} ${t("lengths")}</div>
-      <div class="sub">${t("detected")}: ${mix}</div>
-      <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(t("lap", { n: S.before.lapNo.get(row.lapIdx) }))}">
-        <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
-  }).join("");
-  $("strokeRows").querySelectorAll("select[data-lap]").forEach(sel => sel.onchange = () => {
+  const card = $("strokeCard");
+  const main = S.rows.filter(isStrokeSuggestion), rest = S.rows.filter(r => !isStrokeSuggestion(r));
+  card.hidden = !S.rows.length;
+  $("strokeNote").textContent = t("strokeNote")(main.length);
+  $("strokeRows").innerHTML = main.map(strokeRow).join("");
+  $("strokeRest").innerHTML = rest.map(strokeRow).join("");
+  $("strokeRest").hidden = !(S.showAllStrokes || !main.length);
+  $("strokeMore").hidden = !rest.length || !main.length;
+  $("strokeMore").textContent = S.showAllStrokes ? t("strokeLess") : t("strokeMore")(rest.length);
+  $("strokeMore").setAttribute("aria-expanded", String(!!S.showAllStrokes));
+  card.querySelectorAll("select[data-lap]").forEach(sel => sel.onchange = () => {
     const lap = Number(sel.dataset.lap);
     if (sel.value === "") S.lapStrokes.delete(lap); else S.lapStrokes.set(lap, Number(sel.value));
     recompute();
@@ -392,7 +485,9 @@ function renderSummary() {
   const parts = [];
   if (S.res && picks.length) parts.push(t("summary")(picks.length, signed(S.res.delta), signed(S.res.meters)));
   if (S.lapStrokes.size) parts.push(t("summaryStroke")(S.lapStrokes.size));
-  $("summary").textContent = parts.length ? parts.join(" · ") : t("summaryNone");
+  const clean = !S.findings.length && !S.rows.some(isStrokeSuggestion);
+  $("summary").textContent = parts.length ? parts.join(" · ") : t(clean ? "summaryClean" : "summaryNone");
+  $("summary").classList.toggle("clean", !parts.length && clean);
   $("exportBtn").disabled = !S.res;
 }
 
@@ -425,14 +520,23 @@ function doExport() {
   $("doneFile").innerHTML = t("doneFile", { name: esc(name) });
   $("result").hidden = true; $("done").hidden = false;
   window.scrollTo({ top: 0 });
+  $("done").querySelector("h2").focus();
+}
+
+// Vom Fertig-Schritt zurück zur Auswahl, ohne sie zu verlieren
+function backToFix() {
+  $("done").hidden = true; $("result").hidden = false;
+  window.scrollTo({ top: 0 });
 }
 
 function reset() {
   Object.assign(S, { name: "", buf: null, findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
-    before: null, after: null, res: null, view: "before" });
+    before: null, after: null, res: null, view: "before", changed: new Set(), showAllStrokes: false });
   $("fileInput").value = "";
   $("result").hidden = true; $("done").hidden = true; $("intro").hidden = false;
   $("tableWrap").hidden = true;
+  $("fixErr").hidden = true;
+  updateTableBtn();
   window.scrollTo({ top: 0 });
 }
 
@@ -451,6 +555,8 @@ document.addEventListener("drop", e => {
 
 $("newFileBtn").onclick = reset;
 $("anotherBtn").onclick = reset;
+$("backBtn").onclick = backToFix;
+$("strokeMore").onclick = () => { S.showAllStrokes = !S.showAllStrokes; renderStrokes(); };
 $("exportBtn").onclick = doExport;
 $("chartSeg").onclick = e => {
   const b = e.target.closest("button[data-view]");
@@ -460,6 +566,7 @@ $("chartSeg").onclick = e => {
 };
 $("tableBtn").onclick = () => {
   const w = $("tableWrap"); w.hidden = !w.hidden;
+  updateTableBtn();
   if (!w.hidden) { renderChart(); track("table"); }
 };
 $("langBtn").onclick = () => {
@@ -474,6 +581,7 @@ $("langBtn").onclick = () => {
 $("howGet").addEventListener("toggle", e => { if (e.target.open) track("guide"); });
 document.addEventListener("pointerdown", e => { if (!e.target.closest("#chart")) hideTip(); });
 window.addEventListener("scroll", hideTip, { passive: true });
+MOBILE.addEventListener("change", () => { $("mobileHint").hidden = !MOBILE.matches; });
 let rT;
 window.addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { if (S.buf) renderChart(); }, 120); });
 
