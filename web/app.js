@@ -1,0 +1,481 @@
+// LaneFix – Oberfläche der Seite.
+// Die Datei wird nur im Browser verarbeitet. Wer die Seite betreibt, kann über
+// <meta>-Tags im <head> ergänzen (alles optional, ohne sie bleibt die Seite
+// komplett offline-fähig und sendet nichts):
+//   <meta name="lanefix-stats"  content="/api/e">       anonyme Nutzungsstatistik
+//   <meta name="lanefix-privacy" content="privacy.html"> Datenschutzerklärung
+//   <meta name="lanefix-source" content="https://…">    Link zum Quellcode
+import * as core from "./swim-core.js";
+import { LANGS, pickLang, makeT } from "./i18n.js";
+
+const meta = name => document.querySelector(`meta[name="${name}"]`)?.content || "";
+const STATS_URL = meta("lanefix-stats");
+const PRIVACY_URL = meta("lanefix-privacy");
+const SOURCE_URL = meta("lanefix-source");
+const MAX_BYTES = 20 * 1024 * 1024;
+const OUT_SUFFIX = "_lanefix.fit";
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let lang = pickLang();
+let t = makeT(lang);
+
+// Zustand der geladenen Datei
+const S = {
+  name: "", buf: null, device: null,
+  findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
+  before: null, after: null, res: null, view: "before",
+};
+
+// =====================================================================
+//  Anonyme Nutzungsstatistik
+// =====================================================================
+// Nur wenn der Betreiber lanefix-stats setzt. Kein Cookie, kein lokaler
+// Speicher, keine Datei-Inhalte: nur Ereignisname und ein paar Zahlen. Wer
+// "Do Not Track" oder "Global Privacy Control" gesetzt hat, wird nicht gezählt.
+const BUILD = meta("build") || "dev";
+const NO_TRACK = !STATS_URL || navigator.globalPrivacyControl === true || navigator.doNotTrack === "1";
+
+function track(e, p = {}) {
+  if (NO_TRACK) return;
+  const msg = { e, p, l: lang, m: matchMedia("(pointer: coarse)").matches ? 1 : 0, v: BUILD };
+  if (e === "view") {
+    try {
+      const r = document.referrer ? new URL(document.referrer) : null;
+      if (r && r.host !== location.host) msg.r = r.host;
+    } catch (err) { /* ungültiger Referrer */ }
+  }
+  const body = JSON.stringify(msg);
+  try {
+    const sent = navigator.sendBeacon && navigator.sendBeacon(STATS_URL, new Blob([body], { type: "text/plain" }));
+    if (!sent) fetch(STATS_URL, { method: "POST", body, keepalive: true, headers: { "content-type": "application/json" } }).catch(() => {});
+  } catch (err) { /* Statistik darf nie stören */ }
+}
+
+// Geräte-Kennzahlen für die Statistik: Hersteller- und Produkt-Nummer,
+// Firmware. Keine Seriennummer.
+function deviceProps(struct) {
+  try {
+    const d = core.deviceOf(struct);
+    return { manu: d.manufacturer, product: d.product, fw: d.firmware };
+  } catch (err) { return {}; }
+}
+
+// =====================================================================
+//  Formatierung
+// =====================================================================
+const nf = (min, max) => new Intl.NumberFormat(lang, { minimumFractionDigits: min, maximumFractionDigits: max });
+const fmt = {
+  s: v => nf(1, 1).format(v) + " s",
+  x: v => nf(2, 2).format(v) + "×",
+  n: v => nf(0, 0).format(v),
+  m: v => nf(0, 1).format(v) + " m",
+};
+const signed = v => (v > 0 ? "+" : v < 0 ? "−" : "±") + nf(0, 1).format(Math.abs(v));
+const hms = sec => {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+};
+const strokeName = s => (s != null && t("strokes")[s]) || "–";
+
+// =====================================================================
+//  Texte
+// =====================================================================
+function applyI18n() {
+  document.documentElement.lang = lang;
+  document.title = t("title");
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.innerHTML = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-list]").forEach(el => {
+    el.innerHTML = t(el.dataset.i18nList).map(li => `<li>${li}</li>`).join("");
+  });
+  $("faqList").innerHTML = t("faq").map(([q, a], i) => i === 2 && !STATS_URL ? [q, t("faqDataNoStats")] : [q, a]).map(([q, a]) => `<details><summary>${q}</summary><p>${a}</p></details>`).join("");
+  $("langBtn").textContent = t("langSwitch");
+  if (SOURCE_URL) { $("sourceLink").href = SOURCE_URL; $("sourceWrap").hidden = false; }
+  if (PRIVACY_URL) { $("privacyLinkA").href = PRIVACY_URL; $("privacyWrap").hidden = false; }
+  if (S.buf) render();
+}
+
+// =====================================================================
+//  Datei laden
+// =====================================================================
+function showError(code, vars) {
+  const box = $("loadErr");
+  box.textContent = t("err." + code, vars) || t("err.corrupt");
+  box.hidden = false;
+}
+
+async function loadFile(file) {
+  if (!file) return;
+  $("loadErr").hidden = true;
+  if (file.size > MAX_BYTES) { showError("too_big"); track("file", { status: "too_big" }); return; }
+  const buf = await file.arrayBuffer();
+  handleBuffer(file.name, buf);
+}
+
+function handleBuffer(name, buf) {
+  const head = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+  if (head[0] === 0x50 && head[1] === 0x4B) { showError("zip"); track("file", { status: "zip" }); return; }
+
+  let struct;
+  try { struct = core.parseFitFull(buf); }
+  catch (e) {
+    const code = ["not_fit", "truncated", "corrupt"].includes(e.code) ? e.code : "corrupt";
+    showError(code); track("file", { status: code }); return;
+  }
+  const dev = deviceProps(struct);
+  const kind = core.swimKind(struct);
+  if (kind !== "pool") { showError(kind); track("file", { status: kind, ...dev }); return; }
+
+  let swim;
+  try {
+    swim = core.analyzeSwim(struct);
+    if (!swim || !(swim.poolLen > 0)) throw Object.assign(new Error("pool"), { code: "swim_other" });
+    S.before = model(struct);
+    S.findings = core.findTurnIssues(swim);
+    S.rows = core.lapStrokeRows(swim).filter(r => r.counts.size > 1);
+  } catch (e) {
+    console.error(e);
+    showError(e.code === "swim_other" ? "swim_other" : "corrupt");
+    track("file", { status: e.code === "swim_other" ? "swim_other" : "analyze_error", ...dev });
+    return;
+  }
+
+  Object.assign(S, {
+    name, buf, device: core.deviceOf(struct), lapStrokes: new Map(), after: null, res: null, view: "before",
+    picks: new Map(S.findings.map(f => [f.key, { on: f.conf === "high", kind: f.kind, idx: f.idx, parts: f.k || 2 }])),
+  });
+  const count = (k, c) => S.findings.filter(f => (!k || f.kind === k) && (!c || f.conf === c)).length;
+  track("file", {
+    status: "ok", ...dev, pool: swim.poolLen, lengths: S.before.lengths.length, laps: swim.laps.length,
+    split: count("split"), merge: count("merge"), high: count(null, "high"), medium: count(null, "medium"),
+    mixed: S.rows.length,
+  });
+
+  $("intro").hidden = true; $("done").hidden = true; $("result").hidden = false;
+  recompute();
+  window.scrollTo({ top: 0 });
+}
+
+// Anzeige-Modell einer Datei: Kennzahlen und aktive Bahnen mit Intervall
+function model(struct) {
+  const swim = core.analyzeSwim(struct);
+  const sum = core.summarizeSwim(struct);
+  const lengths = core.activeLengthsOf(swim).map(l => ({
+    idx: l.idx, dur: l.dur, strokes: l.strokes, stroke: l.stroke, lap: core.lapIdxOf(l.lap),
+  }));
+  // Angezeigt wird fortlaufend über die aktiven Bahnen und Intervalle, wie auf
+  // der Uhr - in der Datei zählen Pausen als eigene Bahnen und Laps mit.
+  const no = new Map(), lapNo = new Map();
+  lengths.forEach((l, i) => {
+    no.set(l.idx, i + 1);
+    if (!lapNo.has(l.lap)) lapNo.set(l.lap, lapNo.size + 1);
+  });
+  lengths.forEach(l => { l.no = no.get(l.idx); l.lapNo = lapNo.get(l.lap); });
+  return { sum, lengths, poolLen: swim.poolLen, no, lapNo };
+}
+
+function selectedPicks() {
+  return [...S.picks.values()].filter(p => p.on).map(p => ({ kind: p.kind, idx: p.idx, parts: p.parts }));
+}
+
+// Vorschau mit der aktuellen Auswahl berechnen - immer auf frisch geparster
+// Struktur, die Korrektur verändert die Records.
+function recompute() {
+  const picks = selectedPicks();
+  S.res = null; S.after = null;
+  if (picks.length || S.lapStrokes.size) {
+    try {
+      S.res = core.performTurnFix(core.analyzeSwim(core.parseFitFull(S.buf)), picks, S.lapStrokes);
+      S.after = model(core.parseFitFull(S.res.bytes.buffer));
+    } catch (e) {
+      console.error(e);
+      showError("fix", { msg: e.message });
+      track("error", { where: "preview" });
+    }
+  }
+  if (!S.after && S.view === "after") S.view = "before";
+  render();
+}
+
+// =====================================================================
+//  Darstellung
+// =====================================================================
+function render() {
+  renderHead();
+  renderTiles();
+  renderChart();
+  renderFindings();
+  renderStrokes();
+  renderSummary();
+}
+
+function renderHead() {
+  $("fileName").textContent = S.name;
+  const d = S.device;
+  const watch = d && d.manufacturer === core.MANUFACTURER_GARMIN ? "Garmin" : t("unknownDevice");
+  $("fileDev").textContent = `${t("device")}: ${watch}` + (d && d.firmware ? ` · ${t("firmware")} ${d.firmware.toFixed(2)}` : "");
+}
+
+function renderTiles() {
+  const b = S.before, a = S.after;
+  const tile = (k, v, va) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div>` +
+    (va != null && va !== v ? `<div class="d chg">→ ${va}</div>` : `<div class="d">&nbsp;</div>`) + `</div>`;
+  $("tiles").innerHTML =
+    tile(t("distance"), fmt.m(b.sum.stats.dist), a ? fmt.m(a.sum.stats.dist) : null) +
+    tile(t("lengths"), fmt.n(b.lengths.length), a ? fmt.n(a.lengths.length) : null) +
+    tile(t("pool"), fmt.m(b.poolLen)) +
+    tile(t("time"), hms(b.sum.stats.elapsed));
+}
+
+// Bahnen, die eine Fundstelle betreffen
+function flaggedIdx() {
+  const set = new Set();
+  for (const f of S.findings) { set.add(f.idx); if (f.kind === "merge") set.add(f.idx2); }
+  return set;
+}
+
+function renderChart() {
+  const seg = $("chartSeg");
+  seg.querySelectorAll("button").forEach(b => {
+    b.setAttribute("aria-selected", String(b.dataset.view === S.view));
+    if (b.dataset.view === "after") b.disabled = !S.after;
+  });
+  const showAfter = S.view === "after" && S.after;
+  const data = showAfter ? S.after.lengths : S.before.lengths;
+  const flags = showAfter ? new Set() : flaggedIdx();
+  $("chartHint").textContent = showAfter ? t("chartAfterHint") : (flags.size ? t("chartHint") : "");
+  drawBars($("chart"), data, flags);
+  if (!$("tableWrap").hidden) renderTable(data, flags);
+}
+
+// Ein Wert, ein Balken pro Bahn; Fundstellen in Signalfarbe mit Marker darüber.
+// Lücken trennen die Intervalle.
+function drawBars(host, data, flags) {
+  const W = host.clientWidth || 600, H = host.clientHeight || 220;
+  const padL = 34, padR = 4, padT = 22, padB = 4;
+  const plotW = W - padL - padR, plotH = H - padT - padB, base = padT + plotH;
+  const n = data.length;
+  if (!n) { host.innerHTML = ""; return; }
+
+  const maxDur = Math.max(...data.map(d => d.dur));
+  const step = [5, 10, 15, 20, 30, 60, 120].find(s => maxDur / s <= 5) || 300;
+  const top = Math.ceil(maxDur / step) * step;
+  const y = v => base - v / top * plotH;
+
+  const breaks = data.reduce((a, d, i) => a + (i && d.lap !== data[i - 1].lap ? 1 : 0), 0);
+  const gap = plotW / n > 7 ? 2 : 1, breakGap = Math.min(10, Math.max(4, plotW / n));
+  const bw = Math.max(1, (plotW - (n - 1) * gap - breaks * breakGap) / n);
+  const r = Math.min(4, bw / 2);
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("chartTitle"))}">`;
+  for (let v = 0; v <= top; v += step) {
+    svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>` +
+      `<text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  }
+  let x = padL, lastMarkX = -Infinity;
+  const marks = [];
+  data.forEach((d, i) => {
+    if (i && d.lap !== data[i - 1].lap) x += breakGap;
+    const yy = Math.min(y(d.dur), base - 1), h = base - yy, rr = Math.min(r, h);
+    const flag = flags.has(d.idx);
+    svg += `<path class="bar${flag ? " flag" : ""}" data-idx="${d.idx}" d="M${x},${base}V${yy + rr}` +
+      `Q${x},${yy} ${x + rr},${yy}H${x + bw - rr}Q${x + bw},${yy} ${x + bw},${yy + rr}V${base}Z"/>`;
+    svg += `<rect class="hit" data-i="${i}" x="${x - gap / 2}" y="${padT - 20}" width="${bw + gap}" height="${plotH + 20}"/>`;
+    if (flag) marks.push({ cx: x + bw / 2, yy, no: d.no });
+    x += bw + gap;
+  });
+  // Marker immer, Beschriftung nur wo Platz ist
+  for (const m of marks) {
+    svg += `<path class="mark" d="M${m.cx - 4},${m.yy - 9}h8l-4,6z"/>`;
+    if (m.cx - lastMarkX > 26) {
+      svg += `<text class="mark-label" x="${m.cx}" y="${m.yy - 12}" text-anchor="middle">${m.no}</text>`;
+      lastMarkX = m.cx;
+    }
+  }
+  svg += `</svg>`;
+  host.innerHTML = svg;
+  host.onpointermove = host.onpointerdown = ev => {
+    const hit = ev.target.closest && ev.target.closest(".hit");
+    if (!hit) return hideTip();
+    const d = data[+hit.dataset.i];
+    const f = flags.has(d.idx) ? S.findings.find(f => f.idx === d.idx || f.idx2 === d.idx) : null;
+    showTip(ev, `<b>${t("tipLength", { n: d.no })}</b> · ${t("lap", { n: d.lapNo })}<br>` +
+      `${fmt.s(d.dur)}` + (d.strokes != null ? ` · ${t("strokesN", { n: d.strokes })}` : "") +
+      ` · ${strokeName(d.stroke)}` + (f ? `<br><b>${t(f.kind === "merge" ? "phantom" : "missed")}</b>` : ""));
+  };
+  host.onpointerleave = hideTip;
+}
+
+function showTip(ev, html) {
+  const tip = $("tip");
+  tip.innerHTML = html; tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let left = ev.clientX + 12, top = ev.clientY - h - 12;
+  if (left + w > innerWidth - 8) left = ev.clientX - w - 12;
+  if (top < 8) top = ev.clientY + 16;
+  tip.style.left = left + "px"; tip.style.top = top + "px";
+}
+function hideTip() { $("tip").hidden = true; }
+
+function renderTable(data, flags) {
+  const rows = data.map(d => `<tr class="${flags.has(d.idx) ? "flag" : ""}"><td>${d.no}</td>` +
+    `<td>${d.lapNo}</td><td>${nf(1, 1).format(d.dur)}</td>` +
+    `<td>${d.strokes ?? "–"}</td><td>${strokeName(d.stroke)}</td></tr>`).join("");
+  $("tableWrap").innerHTML = `<table><thead><tr><th>${t("colLength")}</th><th>${t("colLap")}</th>` +
+    `<th>${t("time")} (s)</th><th>${t("colStrokes")}</th><th>${t("colStroke")}</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function findingCard(f) {
+  const p = S.picks.get(f.key), no = S.before.no;
+  const head = f.kind === "merge"
+    ? t("lengthsNM", { a: no.get(f.idx), b: no.get(f.idx2) }) : t("lengthN", { n: no.get(f.idx) });
+  const detail = (f.kind === "merge" ? t("detailPhantom") : t("detailMissed"))(f, fmt);
+  const action = f.kind === "merge"
+    ? `<span>${t("mergeAction")}</span>`
+    : `<label>${t("splitInto")} <input type="number" min="2" max="8" value="${p.parts}" data-parts="${f.key}"> ${t("splitLengths")}</label>`;
+  return `<div class="item${p.on ? " on" : ""}" data-key="${f.key}" data-idx="${f.idx}">
+    <input type="checkbox" id="pick-${f.key}" ${p.on ? "checked" : ""} data-pick="${f.key}">
+    <label class="head" for="pick-${f.key}"><span class="kind">${t(f.kind === "merge" ? "phantom" : "missed")}</span>
+      · ${head} · ${t("lap", { n: S.before.lapNo.get(f.lapIdx) })} · ${strokeName(f.stroke)}
+      <span class="badge ${f.conf}">${t(f.conf)}</span></label>
+    <div class="sub">${detail}</div>
+    <div class="sub">${t("basis")[f.basis] || ""}</div>
+    <div class="act">${action}</div>
+  </div>`;
+}
+
+function renderFindings() {
+  const host = $("findings");
+  $("findingsHint").textContent = S.findings.length ? t("findingsHint") : t("noFindings");
+  host.innerHTML = S.findings.map(findingCard).join("");
+  host.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => {
+    S.picks.get(cb.dataset.pick).on = cb.checked; recompute();
+  });
+  host.querySelectorAll("[data-parts]").forEach(inp => inp.onchange = () => {
+    S.picks.get(inp.dataset.parts).parts = Math.max(2, Math.min(8, parseInt(inp.value, 10) || 2)); recompute();
+  });
+  host.querySelectorAll(".item").forEach(card => {
+    const f = S.findings.find(x => x.key === card.dataset.key);
+    const ids = f.kind === "merge" ? [f.idx, f.idx2] : [f.idx];
+    const hl = on => ids.forEach(i => document.querySelectorAll(`#chart .bar[data-idx="${i}"]`).forEach(b => b.classList.toggle("hl", on)));
+    card.onmouseenter = () => hl(true); card.onmouseleave = () => hl(false);
+  });
+}
+
+// Auswahl nur echter Schwimmstile, keine Sammelwerte
+const STROKE_CHOICES = [0, 1, 2, 3];
+
+function renderStrokes() {
+  $("strokeCard").hidden = !S.rows.length;
+  $("strokeRows").innerHTML = S.rows.map(row => {
+    const mix = [...row.counts].sort((a, b) => b[1] - a[1]).map(([s, c]) => `${c}× ${strokeName(s)}`).join(" · ");
+    const cur = S.lapStrokes.get(row.lapIdx);
+    const opts = STROKE_CHOICES.map(s => `<option value="${s}" ${cur === s ? "selected" : ""}>${strokeName(s)}</option>`).join("");
+    return `<div class="item stroke${cur != null ? " on" : ""}">
+      <div class="head">${t("lap", { n: S.before.lapNo.get(row.lapIdx) })} · ${row.n} ${t("lengths")}</div>
+      <div class="sub">${t("detected")}: ${mix}</div>
+      <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(t("lap", { n: S.before.lapNo.get(row.lapIdx) }))}">
+        <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
+  }).join("");
+  $("strokeRows").querySelectorAll("select[data-lap]").forEach(sel => sel.onchange = () => {
+    const lap = Number(sel.dataset.lap);
+    if (sel.value === "") S.lapStrokes.delete(lap); else S.lapStrokes.set(lap, Number(sel.value));
+    recompute();
+  });
+}
+
+function renderSummary() {
+  const picks = selectedPicks();
+  const parts = [];
+  if (S.res && picks.length) parts.push(t("summary")(picks.length, signed(S.res.delta), signed(S.res.meters)));
+  if (S.lapStrokes.size) parts.push(t("summaryStroke")(S.lapStrokes.size));
+  $("summary").textContent = parts.length ? parts.join(" · ") : t("summaryNone");
+  $("exportBtn").disabled = !S.res;
+}
+
+// =====================================================================
+//  Export
+// =====================================================================
+function doExport() {
+  if (!S.res) return;
+  const name = S.name.replace(/\.fit$/i, "") + OUT_SUFFIX;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([S.res.bytes], { type: "application/octet-stream" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+
+  const picks = selectedPicks();
+  const byKey = new Map(S.findings.map(f => [f.key, f]));
+  const sel = [...S.picks.entries()];
+  track("export", {
+    split: picks.filter(p => p.kind === "split").length,
+    merge: picks.filter(p => p.kind === "merge").length,
+    parts: picks.filter(p => p.kind === "split").reduce((s, p) => s + p.parts, 0),
+    delta: S.res.delta, meters: S.res.meters,
+    laps: S.lapStrokes.size, restyled: S.res.restyled,
+    // Qualität der Erkennung: was Nutzer gegen den Vorschlag geändert haben
+    dropHigh: sel.filter(([k, p]) => !p.on && byKey.get(k).conf === "high").length,
+    addMedium: sel.filter(([k, p]) => p.on && byKey.get(k).conf === "medium").length,
+    changedParts: sel.filter(([k, p]) => p.on && p.kind === "split" && p.parts !== byKey.get(k).k).length,
+  });
+
+  $("doneFile").innerHTML = t("doneFile", { name: esc(name) });
+  $("result").hidden = true; $("done").hidden = false;
+  window.scrollTo({ top: 0 });
+}
+
+function reset() {
+  Object.assign(S, { name: "", buf: null, findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
+    before: null, after: null, res: null, view: "before" });
+  $("fileInput").value = "";
+  $("result").hidden = true; $("done").hidden = true; $("intro").hidden = false;
+  $("tableWrap").hidden = true;
+  window.scrollTo({ top: 0 });
+}
+
+// =====================================================================
+//  Ereignisse
+// =====================================================================
+const drop = $("drop");
+$("fileInput").onchange = e => loadFile(e.target.files[0]);
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("drag"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("drag"); }));
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  e.preventDefault();
+  if (!$("intro").hidden || !$("done").hidden) loadFile(e.dataTransfer.files[0]);
+});
+
+$("newFileBtn").onclick = reset;
+$("anotherBtn").onclick = reset;
+$("exportBtn").onclick = doExport;
+$("chartSeg").onclick = e => {
+  const b = e.target.closest("button[data-view]");
+  if (!b || b.disabled) return;
+  S.view = b.dataset.view; renderChart();
+  if (S.view === "after") track("after_view");
+};
+$("tableBtn").onclick = () => {
+  const w = $("tableWrap"); w.hidden = !w.hidden;
+  if (!w.hidden) { renderChart(); track("table"); }
+};
+$("langBtn").onclick = () => {
+  lang = LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
+  t = makeT(lang);
+  try { localStorage.setItem("lang", lang); } catch (e) { /* privat */ }
+  applyI18n();
+  track("lang", { to: lang });
+};
+$("howGet").addEventListener("toggle", e => { if (e.target.open) track("guide"); });
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#chart")) hideTip(); });
+window.addEventListener("scroll", hideTip, { passive: true });
+let rT;
+window.addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { if (S.buf) renderChart(); }, 120); });
+
+applyI18n();
+track("view");
+
+// Für Tests: Datei ohne Dateidialog laden
+window.__lanefix = { handleBuffer, state: S };

@@ -1,0 +1,13 @@
+{
+  "name": "lanefix",
+  "version": "0.1.0",
+  "description": "Find and fix missed turns and wrong lengths in Garmin pool swim FIT files – in the browser.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "python3 -m http.server 8000 --directory web"
+  },
+  "engines": { "node": ">=20" }
+}
