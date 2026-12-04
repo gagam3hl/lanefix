@@ -93,3 +93,67 @@ for (const f of fixtures) {
     assert.equal(others(after), others(swimOf(load(f))));
   });
 }
+
+// --- Strecke in einer Pause nachtragen ---
+const lapSum = (swim, num) => swim.laps.reduce((a, L) => a + (core.readF(L.raw, L.def, num) || 0), 0);
+
+// Puls in einem Zeitfenster überschreiben (für die Erkennung "vielleicht geschwommen")
+function withHr(f, t0, t1, hr) {
+  const struct = core.parseFitFull(load(f));
+  for (const r of struct.records) {
+    if (r.kind !== "data" || r.g !== core.GNUM.RECORD) continue;
+    const t = core.readF(r.raw, r.def, 253);
+    if (t >= t0 && t < t1 && core.readF(r.raw, r.def, 3) != null) core.writeF(r.raw, r.def, 3, hr);
+  }
+  return core.analyzeSwim(struct);
+}
+
+for (const f of fixtures) {
+  const candidates = core.pauseCandidates(swimOf(load(f)));
+
+  test(`${f}: Strecke nachtragen`, () => {
+    const p = candidates[0];
+    if (!p) return;
+    const before = swimOf(load(f));
+    const opts = { lengths: 2, paceSec: 120, stroke: 0, strokes: 15 };
+    assert.ok(core.planInsert(before, p.start, opts).fits);
+    const res = core.insertAtPause(swimOf(load(f)), p.start, opts);
+    assert.ok(crcOk(res.bytes), "Datei-CRC");
+    const after = swimOf(bufOf(res.bytes));
+    assert.equal(sessionVal(after, 47), sessionVal(before, 47) + 2);
+    assert.equal(sessionVal(after, 9), sessionVal(before, 9) + 2 * before.poolLen * 100);
+    // Intervalle ergeben weiterhin die Einheit
+    assert.equal(lapSum(after, 9), sessionVal(after, 9));
+    assert.equal(lapSum(after, 40), sessionVal(after, 47));   // aktive Bahnen
+    assert.equal(after.recs.length, before.recs.length);
+  });
+
+  test(`${f}: zu lange Strecke wird abgelehnt`, () => {
+    const p = candidates[0];
+    if (!p) return;
+    const opts = { lengths: 200, paceSec: 120, stroke: 0, strokes: 15 };
+    assert.equal(core.planInsert(swimOf(load(f)), p.start, opts).fits, false);
+    assert.throws(() => core.insertAtPause(swimOf(load(f)), p.start, opts), e => e.code === "too_long");
+  });
+
+  test(`${f}: Nachtragen nach Wendenkorrektur`, () => {
+    const p = candidates[0];
+    const picks = core.findTurnIssues(swimOf(load(f))).filter(t => t.conf === "high")
+      .map(t => ({ kind: t.kind, idx: t.idx, parts: t.k }));
+    if (!p || !picks.length) return;
+    const fixed = core.performTurnFix(swimOf(load(f)), picks);
+    const res = core.insertAtPause(swimOf(bufOf(fixed.bytes)), p.start, { lengths: 2, paceSec: 120, stroke: 0, strokes: 15 });
+    const after = swimOf(bufOf(res.bytes));
+    assert.equal(sessionVal(after, 47), sessionVal(swimOf(load(f)), 47) + fixed.delta + 2);
+    assert.equal(lapSum(after, 9), sessionVal(after, 9));
+  });
+
+  test(`${f}: "vielleicht geschwommen" folgt dem Puls`, () => {
+    const p = candidates.find(c => c.windowS >= 60);
+    if (!p || p.hrRef == null) return;
+    const win = core.analyzeSwim(core.parseFitFull(load(f))).pauses.find(x => x.start === p.start);
+    const maybe = hr => core.pauseCandidates(withHr(f, win.prevEnd, win.idleEnd, hr)).find(c => c.start === p.start).maybe;
+    assert.equal(maybe(Math.round(p.hrRef * 0.95)), true, "Puls bleibt oben");
+    assert.equal(maybe(Math.round(p.hrRef * 0.6)), false, "Puls fällt ab");
+  });
+}

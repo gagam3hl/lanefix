@@ -225,6 +225,15 @@ tr.fixed td { color: var(--fixed); font-weight: 600; }
 .item .sub { color: var(--text2); font-size: 14px; grid-column: 2; font-variant-numeric: tabular-nums; }
 .item .act { grid-column: 2; font-size: 14px; display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; margin-top: 4px; }
 .item .help { color: var(--text2); font-size: 13px; }
+.item .err-text { color: var(--err-ink); font-weight: 600; }
+/* Formular zum Nachtragen: Felder umbrechen als Gruppe, Hinweis in eigener Zeile */
+.item .act.insert { gap: 8px 16px; }
+.item .act.insert label { display: inline-flex; align-items: center; gap: 6px; }
+.item .act.insert .help { flex-basis: 100%; }
+.item input[type="text"], .item input:not([type]) {
+  font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 8px; width: 64px;
+  border: 1px solid var(--border2); background: var(--surface); color: var(--text); font-variant-numeric: tabular-nums;
+}
 .item input[type="number"], .item select {
   font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 8px;
   border: 1px solid var(--border2); background: var(--surface); color: var(--text);

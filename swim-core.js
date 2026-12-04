@@ -392,6 +392,217 @@ function performTurnFix(swim, picks, strokes = new Map()) {
     merges: picks.length - splits, restyled };
 }
 
+// =====================================================================
+//  Strecke in einer Pause nachtragen
+// =====================================================================
+// Beim Beinschlag mit Brett oder bei Technikübungen zählt die Uhr oft keine
+// Bahnen: die Strecke landet als Pause in der Datei. Eingefügt wird am Anfang
+// der Pause, sie wird entsprechend kürzer. Die Pause wird über ihre Startzeit
+// angesprochen - die Bahnnummern verschieben sich bei anderen Korrekturen.
+
+// Ruhe-Lap (ohne aktive Bahnen), der die Pause umschließt - ohne ihn kein Einfügen
+function restLapOf(laps, pause) {
+  return laps.find(r => {
+    if (readF(r.raw, r.def, 40) !== 0) return false;
+    const st = readF(r.raw, r.def, 2), el = readF(r.raw, r.def, 7) / 1000;
+    return st <= pause.start && pause.start < st + el + 1;
+  });
+}
+
+// N Bahnen an den Anfang einer Pause setzen -> neue FIT-Bytes. Verändert die
+// übergebene Struktur wie performTurnFix: immer frisch geparst übergeben.
+function performInsert(swim, opts) {
+  const { struct, session, poolLen } = swim;
+  const { pauseIdx, distanceM, paceSec, stroke, strokesPerLen } = opts;
+  const N = Math.round(distanceM / poolLen);
+  const pause = swim.pauses.find(p => p.idx === pauseIdx);
+  if (!pause) throw fitError("pause_not_found", "Pause nicht gefunden.");
+  const tLen = poolLen / 100 * paceSec;
+  const swimStart = pause.prevEnd;
+  const Tswim = Math.round(N * tLen);
+  if (Tswim > pause.windowS) throw fitError("too_long", `Passt nicht: benötigt ${Tswim}s, verfügbar ${pause.windowS}s.`);
+  const swimEnd = swimStart + Tswim;
+  const newIdleDur = pause.idleEnd - swimEnd;
+  const gapS = pause.start - pause.prevEnd;
+
+  const hr = (t0, durS) => hrWindow(swim.recs, t0, durS);
+
+  // Templates
+  const lenTpl = swim.lengths.find(r => readF(r.raw, r.def, 12) === 1);
+  const lapTpl = swim.laps.find(r => readF(r.raw, r.def, 40) > 0);
+  if (!lenTpl || !lapTpl) throw fitError("no_template", "Keine aktive Vorlage (Bahn/Lap) gefunden.");
+  const Lidle = swim.lengths.find(r => readF(r.raw, r.def, 254) === pauseIdx);
+
+  // Rest-Lap finden, der die idle-Länge umschließt (num_active==0)
+  const Rlap = restLapOf(swim.laps, pause);
+  if (!Rlap) throw fitError("no_rest_lap", "Zugehöriger Ruhe-Lap nicht gefunden (Struktur nicht unterstützt).");
+  const Ridx = readF(Rlap.raw, Rlap.def, 254);
+
+  // mutierbare Kopien für alle Längen/Laps/Session
+  struct.records.forEach(r => { if (r.kind === "data" && (r.g === GNUM.LENGTH || r.g === GNUM.LAP || r.g === GNUM.SESSION)) r.raw = r.raw.slice(); });
+  const Lidle2 = swim.lengths.find(r => readF(r.raw, r.def, 254) === pauseIdx);
+  const Rlap2 = swim.laps.find(r => readF(r.raw, r.def, 254) === Ridx);
+
+  // 16 neue Längen aus Vorlage
+  const newLengths = [];
+  const avgSpeedRaw = Math.round(poolLen / tLen * 1000);
+  const cad = Math.round(strokesPerLen / tLen * 60);
+  for (let i = 0; i < N; i++) {
+    const raw = lenTpl.raw.slice(), def = lenTpl.def;
+    const st = swimStart + Math.round(i * Tswim / N), en = swimStart + Math.round((i + 1) * Tswim / N);
+    writeF(raw, def, 2, st); writeF(raw, def, 3, (en - st) * 1000); writeF(raw, def, 4, (en - st) * 1000);
+    writeF(raw, def, 254, pauseIdx + i); writeF(raw, def, 5, strokesPerLen);
+    writeF(raw, def, 6, avgSpeedRaw); writeF(raw, def, 7, stroke); writeF(raw, def, 9, cad); writeF(raw, def, 12, 1);
+    newLengths.push({ kind: "data", g: GNUM.LENGTH, def, raw });
+  }
+  // Restpause in Millisekunden aus dem Original ableiten, nicht aus gerundeten
+  // Sekunden - sonst läuft die Summe der Laps gegen die Session auseinander.
+  const idleMsOrig = readF(Lidle2.raw, Lidle2.def, 4);
+  const spanMs = gapS * 1000 + idleMsOrig;             // Zeit von swimStart bis idleEnd
+  const swimMs = Tswim * 1000;
+  const restMs = Math.max(0, spanMs - swimMs);
+  const cyclesNew = strokesPerLen * N;
+
+  // Kalorien der Originalpause zeitproportional aufteilen, damit die Lap-Summe
+  // weiterhin der Session entspricht.
+  const calOrig = readF(Rlap2.raw, Rlap2.def, 11) || 0;
+  const calNew = spanMs ? rh(calOrig * swimMs / spanMs) : 0;
+  const hrNew = hr(swimStart, Tswim), hrRest = hr(swimEnd, restMs / 1000);
+
+  // neuer Lap aus Vorlage - ALLE Aggregate überschreiben, sonst werden die
+  // Messwerte des Vorlage-Laps mitgeschleppt.
+  const newLapRaw = lapTpl.raw.slice(), lapDef = lapTpl.def;
+  writeF(newLapRaw, lapDef, 254, Ridx); writeF(newLapRaw, lapDef, 2, swimStart);
+  writeF(newLapRaw, lapDef, 7, swimMs); writeF(newLapRaw, lapDef, 8, swimMs);
+  writeF(newLapRaw, lapDef, 9, distanceM * 100); writeF(newLapRaw, lapDef, 10, cyclesNew);
+  writeF(newLapRaw, lapDef, 32, N); writeF(newLapRaw, lapDef, 40, N);
+  writeF(newLapRaw, lapDef, 35, pauseIdx); writeF(newLapRaw, lapDef, 38, stroke);
+  writeF(newLapRaw, lapDef, 11, calNew);
+  writeF(newLapRaw, lapDef, 17, cadence(cyclesNew, Tswim));
+  writeF(newLapRaw, lapDef, 70, swimMs);                       // aktive Zeit
+  writeF(newLapRaw, lapDef, 73, swolf(Tswim, cyclesNew, N));
+  writeF(newLapRaw, lapDef, 90, strokesX10(cyclesNew, N));
+  if (hrNew) { writeF(newLapRaw, lapDef, 15, hrNew.avg); writeF(newLapRaw, lapDef, 16, hrNew.max); }
+  if (swim.u155Ratio) writeF(newLapRaw, lapDef, 155, rh(Tswim / swim.u155Ratio));
+  const newLap = { kind: "data", g: GNUM.LAP, def: lapDef, raw: newLapRaw };
+
+  // idle-Länge + Rest-Lap auf Restpause umstellen
+  writeF(Lidle2.raw, Lidle2.def, 2, swimEnd); writeF(Lidle2.raw, Lidle2.def, 3, restMs); writeF(Lidle2.raw, Lidle2.def, 4, restMs);
+  writeF(Rlap2.raw, Rlap2.def, 2, swimEnd); writeF(Rlap2.raw, Rlap2.def, 7, restMs); writeF(Rlap2.raw, Rlap2.def, 8, restMs);
+  // der Rest-Lap deckt jetzt ein kürzeres Fenster ab - seine Aggregate ebenfalls
+  writeF(Rlap2.raw, Rlap2.def, 11, calOrig - calNew);
+  if (hrRest) { writeF(Rlap2.raw, Rlap2.def, 15, hrRest.avg); writeF(Rlap2.raw, Rlap2.def, 16, hrRest.max); }
+  if (swim.u155Ratio) writeF(Rlap2.raw, Rlap2.def, 155, rh(restMs / 1000 / swim.u155Ratio));
+
+  // Gesamtzeit aller aktiven Bahnen nach dem Einfügen (Basis der Session-Kennzahlen)
+  const activeMs = swim.lengths.reduce((a, r) =>
+    a + (readF(r.raw, r.def, 12) === 1 ? readF(r.raw, r.def, 4) : 0), 0) + swimMs;
+
+  // Neunummerierung + Session-Patch + Einfügen in den Stream
+  const out = [];
+  for (const r of struct.records) {
+    if (r.kind === "data" && r.g === GNUM.LENGTH) {
+      const mi = readF(r.raw, r.def, 254);
+      if (mi >= pauseIdx) writeF(r.raw, r.def, 254, mi + N);
+      if (r === Lidle2) out.push(...newLengths);   // neue Längen direkt vor die (verschobene) idle-Länge
+      out.push(r);
+    } else if (r.kind === "data" && r.g === GNUM.LAP) {
+      const mi = readF(r.raw, r.def, 254);
+      if (mi >= Ridx) writeF(r.raw, r.def, 254, mi + 1);
+      // first_length_index zeigt auf die Bahn-Nummerierung und muss mitwandern
+      const fliOld = readF(r.raw, r.def, 35);
+      if (fliOld != null && fliOld >= pauseIdx) writeF(r.raw, r.def, 35, fliOld + N);
+      if (r === Rlap2) out.push(newLap);            // neuer Lap direkt vor den Rest-Lap
+      out.push(r);
+    } else if (r.kind === "data" && r.g === GNUM.SESSION) {
+      const dist = readF(r.raw, r.def, 9) + distanceM * 100;
+      const cyc = readF(r.raw, r.def, 10) + cyclesNew;
+      const nAct = readF(r.raw, r.def, 47) + N;
+      writeF(r.raw, r.def, 9, dist);
+      writeF(r.raw, r.def, 10, cyc);
+      writeF(r.raw, r.def, 8, readF(r.raw, r.def, 8) + gapS * 1000);
+      writeF(r.raw, r.def, 26, readF(r.raw, r.def, 26) + 1);
+      writeF(r.raw, r.def, 47, nAct);
+      // abgeleitete Session-Kennzahlen nachziehen
+      writeF(r.raw, r.def, 18, cadence(cyc, activeMs / 1000));
+      writeF(r.raw, r.def, 78, activeMs);
+      writeF(r.raw, r.def, 79, strokesX10(cyc, nAct));
+      writeF(r.raw, r.def, 80, swolf(activeMs / 1000, cyc, nAct));
+      out.push(r);
+    } else out.push(r);
+  }
+
+  return { bytes: serializeFit(struct, out), N, Tswim, swimStart, swimEnd, newIdleDur, restMs, gapS };
+}
+
+// Kürzeste Pause, in die sich etwas nachtragen lässt
+const PAUSE_LIST_MIN_S = 40;
+// "Vielleicht geschwommen" erst ab Zeit für zwei Bahnen plus kurze Rast
+const PAUSE_MAYBE_MIN_S = 60;
+// Fällt der Puls in der ganzen Pause nicht unter diesen Anteil des Schwimm-
+// Pulses, war es vermutlich keine Pause. In drei echten Einheiten fielen echte
+// Pausen ab 60 s auf 55-72 %, die nachweislich geschwommene blieb bei 84 %.
+const PAUSE_HR_KEEP = 0.8;
+// Bewertet wird nur, wenn mindestens jede zweite Sekunde ein Pulswert vorliegt
+const PAUSE_HR_COVER = 0.5;
+
+// Niedrigster Puls und Zahl der Messpunkte in einem Zeitfenster
+function hrMin(recs, t0, t1) {
+  let min = Infinity, n = 0;
+  for (const r of recs) {
+    const t = readF(r.raw, r.def, 253), h = readF(r.raw, r.def, 3);
+    if (t < t0 || t >= t1 || h == null || h === 255) continue;
+    n++; if (h < min) min = h;
+  }
+  return { min: n ? min : null, n };
+}
+
+// Typischer Puls beim Schwimmen: Median der Bahn-Durchschnitte
+function swimHrRef(swim) {
+  const avgs = swim.info.filter(l => l.active).map(l => hrWindow(swim.recs, l.start, l.dur))
+    .filter(Boolean).map(h => h.avg);
+  return avgs.length ? median(avgs) : null;
+}
+
+// Vorschlag für die Strecke: was nach einer üblichen Rast in die Pause passt,
+// auf eine gerade Bahnzahl abgerundet (Serien sind meist 50, 100, 200 m)
+function suggestLengths(windowS, restS, lenS) {
+  const n = Math.floor((windowS - restS) / lenS);
+  return Math.max(2, n - (n % 2));
+}
+
+// Pausen, in die sich Strecke nachtragen lässt, mit Einschätzung per Puls
+function pauseCandidates(swim) {
+  const act = swim.info.filter(l => l.active);
+  const ref = swimHrRef(swim), lenS = median(act.map(l => l.dur));
+  const restS = median(swim.pauses.map(p => p.windowS));
+  return swim.pauses.filter(p => p.windowS >= PAUSE_LIST_MIN_S && restLapOf(swim.laps, p)).map(p => {
+    const hr = hrMin(swim.recs, p.prevEnd, p.idleEnd);
+    const maybe = p.windowS >= PAUSE_MAYBE_MIN_S && ref != null && hr.n >= p.windowS * PAUSE_HR_COVER &&
+      hr.min >= ref * PAUSE_HR_KEEP;
+    return { start: p.start, windowS: p.windowS, after: act.filter(l => l.start < p.start).length,
+      maybe, hrMin: hr.min, hrRef: ref, lengths: suggestLengths(p.windowS, restS, lenS),
+      paceSec: rh(lenS / swim.poolLen * 100) };
+  });
+}
+
+// Vorab prüfen, ob eine Strecke in die Pause passt
+function planInsert(swim, start, { lengths, paceSec }) {
+  const pause = swim.pauses.find(p => p.start === start);
+  if (!pause) return { fits: false, code: "pause_not_found" };
+  const Tswim = Math.round(lengths * swim.poolLen / 100 * paceSec);
+  const fits = lengths > 0 && paceSec > 0 && Tswim <= pause.windowS;
+  return { fits, code: fits ? null : "too_long", Tswim, restS: pause.windowS - Tswim };
+}
+
+// Einfügen über die Startzeit der Pause
+function insertAtPause(swim, start, { lengths, paceSec, stroke, strokes }) {
+  const pause = swim.pauses.find(p => p.start === start);
+  if (!pause) throw fitError("pause_not_found", "Pause nicht gefunden.");
+  return performInsert(swim, { pauseIdx: pause.idx, distanceM: lengths * swim.poolLen,
+    paceSec, stroke, strokesPerLen: strokes });
+}
+
 // --- Schwimmstil je Lap ---
 // Die Stilerkennung der Uhr irrt vor allem bei verpassten Wenden: eine Doppel-
 // bahn Kraul wird gern als Brust verbucht. Wer weiß, dass ein Lap durchgehend
@@ -509,4 +720,5 @@ export {
   findPhantomTurns, findTurnIssues, splitLength, mergeLengths, setLengthValues, planTurnFixes,
   adjustLap, adjustSession, performTurnFix, applyLapStrokes, applySessionStroke, lapStrokeRows,
   rdI, summarizeSwim, fitError, deviceOf, swimKind, MANUFACTURER_GARMIN,
+  restLapOf, performInsert, pauseCandidates, planInsert, insertAtPause,
 };

@@ -26,6 +26,7 @@ const S = {
   name: "", buf: null, device: null,
   findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
   before: null, after: null, res: null, view: "before", changed: new Set(), showAllStrokes: false,
+  swim: null, pauses: [], inserts: new Map(),
 };
 
 // =====================================================================
@@ -164,6 +165,8 @@ function handleBuffer(name, buf) {
     S.before = model(struct);
     S.findings = core.findTurnIssues(swim);
     S.rows = core.lapStrokeRows(swim).filter(r => r.counts.size > 1);
+    S.swim = swim;
+    S.pauses = core.pauseCandidates(swim);
   } catch (e) {
     console.error(e);
     showError(e.code === "swim_other" ? "swim_other" : "corrupt");
@@ -174,18 +177,19 @@ function handleBuffer(name, buf) {
   Object.assign(S, {
     name, buf, device: core.deviceOf(struct), lapStrokes: new Map(), after: null, res: null, view: "before",
     picks: new Map(S.findings.map(f => [f.key, { on: f.conf === "high", kind: f.kind, idx: f.idx, parts: f.k || 2 }])),
+    inserts: initialInserts(swim),
   });
   const count = (k, c) => S.findings.filter(f => (!k || f.kind === k) && (!c || f.conf === c)).length;
   track("file", {
     status: "ok", ...dev, pool: swim.poolLen, lengths: S.before.lengths.length, laps: swim.laps.length,
     split: count("split"), merge: count("merge"), high: count(null, "high"), medium: count(null, "medium"),
-    mixed: S.rows.length,
+    mixed: S.rows.length, pauses: maybePauses().length,
   });
 
   $("intro").hidden = true; $("done").hidden = true; $("result").hidden = false;
   S.showAllStrokes = false;
   // Unsichere Fundstellen brauchen das Diagramm zum Nachprüfen
-  $("detailsCard").open = S.findings.some(f => f.conf === "medium");
+  $("detailsCard").open = S.findings.some(f => f.conf === "medium") || maybePauses().length > 0;
   recompute();
   showView("result");
 }
@@ -220,23 +224,37 @@ function selectedPicks() {
   return [...S.picks.values()].filter(p => p.on).map(p => ({ kind: p.kind, idx: p.idx, parts: p.parts }));
 }
 
-// Vorschau mit der aktuellen Auswahl berechnen - immer auf frisch geparster
-// Struktur, die Korrektur verändert die Records.
+// Alle gewählten Korrekturen nacheinander: erst Wenden und Stil, dann das
+// Nachtragen in Pausen. Jeder Schritt auf frisch geparster Struktur, denn die
+// Korrekturen verändern die Records.
+function buildResult(picks) {
+  const out = { bytes: null, delta: 0, meters: 0, restyled: 0, insN: 0, insMeters: 0 };
+  if (picks.length || S.lapStrokes.size) {
+    Object.assign(out, core.performTurnFix(core.analyzeSwim(core.parseFitFull(S.buf)), picks, S.lapStrokes));
+  }
+  for (const ins of activeInserts()) {
+    const swim = core.analyzeSwim(core.parseFitFull(out.bytes ? out.bytes.buffer : S.buf));
+    out.bytes = core.insertAtPause(swim, ins.start, ins).bytes;
+    out.insN++; out.insMeters += ins.lengths * swim.poolLen;
+  }
+  return out.bytes ? out : null;
+}
+
+// Vorschau mit der aktuellen Auswahl berechnen
 function recompute() {
-  const picks = selectedPicks();
   S.res = null; S.after = null; S.changed = new Set();
   $("fixErr").hidden = true;
-  if (picks.length || S.lapStrokes.size) {
-    try {
-      S.res = core.performTurnFix(core.analyzeSwim(core.parseFitFull(S.buf)), picks, S.lapStrokes);
+  try {
+    S.res = buildResult(selectedPicks());
+    if (S.res) {
       S.after = model(core.parseFitFull(S.res.bytes.buffer));
       S.changed = changedLengths(S.before.lengths, S.after.lengths);
-    } catch (e) {
-      console.error(e);
-      S.res = null; S.after = null;
-      showError("fix", "fixErr");
-      track("error", { where: "preview" });
     }
+  } catch (e) {
+    console.error(e);
+    S.res = null; S.after = null;
+    showError("fix", "fixErr");
+    track("error", { where: "preview" });
   }
   if (!S.after && S.view === "after") S.view = "before";
   render();
@@ -245,13 +263,22 @@ function recompute() {
 // =====================================================================
 //  Darstellung
 // =====================================================================
+// Die Listen werden bei jeder Änderung neu aufgebaut: den Fokus über die id retten,
+// sonst landet er nach jeder Auswahl am Seitenanfang
 function render() {
+  const focusId = document.activeElement?.id;
+  renderAll();
+  if (focusId && document.activeElement?.id !== focusId) $(focusId)?.focus();
+}
+
+function renderAll() {
   renderHead();
   renderVerdict();
   renderTiles();
   renderChart();
   renderFindings();
   renderStrokes();
+  renderInserts();
   renderSummary();
 }
 
@@ -267,8 +294,8 @@ function renderHead() {
 function verdictText() {
   const v = t("verdict"), fs = S.findings, no = S.before.no, f = fs[0];
   if (!fs.length) {
-    const n = S.rows.filter(isStrokeSuggestion).length;
-    return n ? v.strokeOnly(n) : v.clean;
+    const p = maybePauses().length, n = S.rows.filter(isStrokeSuggestion).length;
+    return p ? v.pauseOnly(p) : n ? v.strokeOnly(n) : v.clean;
   }
   if (fs.length === 1 && f.conf === "high") {
     return f.kind === "merge" ? v.merge(no.get(f.idx), no.get(f.idx2)) : v.split(no.get(f.idx), S.picks.get(f.key).parts);
@@ -282,15 +309,18 @@ function verdictSub() {
     return t("verdictAfter")(fmt.m(b.sum.stats.dist), fmt.m(a.sum.stats.dist), fmt.n(b.lengths.length), fmt.n(a.lengths.length));
   }
   if (a) return "";
-  return S.findings.length || S.rows.some(isStrokeSuggestion) ? t("verdictPick") : t("verdictClean");
+  return isClean() ? t("verdictClean") : t("verdictPick");
 }
 
+// Nichts gefunden, nichts vorgeschlagen
+const isClean = () => !S.findings.length && !S.rows.some(isStrokeSuggestion) && !maybePauses().length;
+
 function renderVerdict() {
-  const clean = !S.findings.length && !S.rows.some(isStrokeSuggestion);
+  const clean = isClean();
   $("verdict").textContent = verdictText();
   $("verdict").classList.toggle("clean", clean);
   $("verdictSub").textContent = verdictSub();
-  $("findingsCard").hidden = !S.findings.length;
+  $("findingsCard").hidden = !S.findings.length && !maybePauses().length;
 }
 
 // Kennzahl mit Wert vorher und - wenn sich etwas ändert - nachher
@@ -474,22 +504,23 @@ const SPLIT_CHOICES = [2, 3, 4, 5, 6];
 function splitControl(f, p) {
   const opts = [...new Set([...SPLIT_CHOICES, p.parts])].sort((a, b) => a - b)
     .map(n => `<option value="${n}" ${n === p.parts ? "selected" : ""}>${n}</option>`).join("");
-  return `<label>${t("splitInto")} <select data-parts="${f.key}" aria-describedby="help-${f.key}">${opts}</select> ` +
+  return `<label>${t("splitInto")} <select id="parts-${f.key}" data-parts="${f.key}" aria-describedby="help-${f.key}">${opts}</select> ` +
     `${t("splitLengths")}</label><span class="help" id="help-${f.key}">${t("splitHelp")}</span>`;
 }
 
 function renderFindings() {
   const host = $("findings");
-  const medium = S.findings.some(f => f.conf === "medium");
+  const medium = S.findings.some(f => f.conf === "medium") || maybePauses().length > 0;
   $("findingsHint").textContent = t("findingsHint") + (medium ? " " + t("findingsHintMedium") : "");
-  host.innerHTML = S.findings.map(findingCard).join("");
+  host.innerHTML = S.findings.map(findingCard).join("") + maybePauses().map(pauseRow).join("");
+  bindPauseRows(host);
   host.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => {
     S.picks.get(cb.dataset.pick).on = cb.checked; recompute();
   });
   host.querySelectorAll("[data-parts]").forEach(inp => inp.onchange = () => {
     S.picks.get(inp.dataset.parts).parts = Math.max(2, Math.min(8, parseInt(inp.value, 10) || 2)); recompute();
   });
-  host.querySelectorAll(".item").forEach(card => {
+  host.querySelectorAll(".item[data-key]").forEach(card => {
     const f = S.findings.find(x => x.key === card.dataset.key);
     const ids = f.kind === "merge" ? [f.idx, f.idx2] : [f.idx];
     const hl = on => ids.forEach(i => document.querySelectorAll(`#chart .bar[data-idx="${i}"]`).forEach(b => b.classList.toggle("hl", on)));
@@ -524,7 +555,7 @@ function strokeRow(row) {
   return `<div class="item stroke${cur != null ? " on" : ""}">
     <div class="head">${lapName} · ${row.n} ${t("lengths")}</div>
     <div class="sub">${t("detected")}: ${mix}</div>${belongs}
-    <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(t("strokeFor", { lap: lapName }))}">
+    <div class="act"><select id="stroke-${row.lapIdx}" data-lap="${row.lapIdx}" aria-label="${esc(t("strokeFor", { lap: lapName }))}">
       <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
 }
 
@@ -546,12 +577,111 @@ function renderStrokes() {
   });
 }
 
+// =====================================================================
+//  Strecke in einer Pause nachtragen
+// =====================================================================
+// Stile, die sich nachtragen lassen; "Technik" deckt auch Beinschlag ab
+const INSERT_STROKES = [0, 1, 2, 3, 4];
+const MAX_INSERT_LENGTHS = 40;
+
+const maybePauses = () => S.pauses.filter(p => p.maybe);
+const insOf = start => S.inserts.get(Number(start));
+const pauseOf = start => S.pauses.find(p => p.start === Number(start));
+
+// Ausgangswerte: vorgeschlagene Strecke, Tempo der Einheit, häufigster Stil.
+// Nichts ist vorausgewählt - auch "vielleicht geschwommen" bleibt unsicher.
+function initialInserts(swim) {
+  const counts = new Map();
+  S.before.lengths.forEach(l => counts.set(l.stroke, (counts.get(l.stroke) || 0) + 1));
+  const stroke = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
+  return new Map(S.pauses.map(p => [p.start, { on: false, bad: false, lengths: p.lengths,
+    paceSec: p.paceSec, stroke: INSERT_STROKES.includes(stroke) ? stroke : 0, strokes: swim.activeAvgStrokes }]));
+}
+
+// Tempo als m:ss oder in Sekunden
+function parsePace(v) {
+  const m = String(v).trim().match(/^(\d{1,2})[:.](\d{2})$/);
+  const sec = m ? +m[1] * 60 + +m[2] : /^\d{2,3}$/.test(String(v).trim()) ? +v : null;
+  return sec && sec >= 50 && sec <= 900 ? sec : null;   // schneller als 0:50 / 100 m schwimmt niemand
+}
+
+// So viele Bahnen passen beim gewählten Tempo höchstens in die Pause
+const maxLengths = (p, paceSec) =>
+  Math.max(1, Math.min(MAX_INSERT_LENGTHS, Math.floor(p.windowS / (S.before.poolLen / 100 * paceSec))));
+
+const insertPlan = (p, ins) => core.planInsert(S.swim, p.start, ins);
+
+// Gewählte Einfügungen, die in ihre Pause passen
+function activeInserts() {
+  return S.pauses.map(p => ({ start: p.start, ...insOf(p.start) }))
+    .filter(i => i.on && !i.bad && insertPlan(pauseOf(i.start), i).fits);
+}
+
+function insertHelp(p, ins) {
+  if (ins.bad) return `<span class="err-text">${t("insBadPace")}</span>`;
+  const plan = insertPlan(p, ins);
+  if (!plan.fits) return `<span class="err-text">${t("insTooLong")}</span>`;
+  return t("insFits")(ins.lengths, mss(plan.Tswim), mss(plan.restS));
+}
+
+function insertForm(p, ins) {
+  const pool = S.before.poolLen, id = "ins-" + p.start;
+  const lens = Array.from({ length: maxLengths(p, ins.paceSec) }, (_, i) => i + 1)
+    .map(n => `<option value="${n}" ${n === ins.lengths ? "selected" : ""}>${fmt.m(n * pool)}</option>`).join("");
+  const strokes = INSERT_STROKES
+    .map(s => `<option value="${s}" ${s === ins.stroke ? "selected" : ""}>${strokeName(s)}</option>`).join("");
+  return `<label>${t("insDist")} <select id="${id}-len" data-ins-len="${p.start}">${lens}</select></label>
+    <label>${t("insPace")} <input id="${id}-pace" data-ins-pace="${p.start}" value="${esc(ins.bad ? ins.paceText : mss(ins.paceSec))}" size="5"
+      inputmode="numeric" aria-describedby="${id}-help"> ${t("insPer100")}</label>
+    <label>${t("insStroke")} <select id="${id}-stroke" data-ins-stroke="${p.start}">${strokes}</select></label>
+    <label>${t("insStrokes")} <input type="number" id="${id}-strokes" data-ins-strokes="${p.start}" min="0" max="99" value="${ins.strokes}"></label>
+    <span class="help" id="${id}-help">${insertHelp(p, ins)}</span>`;
+}
+
+function pauseRow(p) {
+  const ins = insOf(p.start), id = "ins-" + p.start;
+  const head = t("pauseAfter", { n: p.after, t: mss(p.windowS) });
+  const label = p.maybe ? `<span class="kind">${t("maybeSwum")}</span> · ${head} <span class="badge medium">${t("medium")}</span>` : head;
+  const why = p.maybe ? " · " + t("pauseHr", { min: p.hrMin, ref: p.hrRef }) : "";
+  return `<div class="item${ins.on ? " on" : ""}">
+    <input type="checkbox" id="${id}" data-ins="${p.start}" ${ins.on ? "checked" : ""}>
+    <label class="head" for="${id}">${label}</label>
+    <div class="sub">${t("at", { m: fmt.m(p.after * S.before.poolLen) })}${why}</div>
+    ${ins.on ? `<div class="act insert">${insertForm(p, ins)}</div>` : ""}
+  </div>`;
+}
+
+// Eingaben einer Pausen-Zeile übernehmen
+function bindPauseRows(host) {
+  const on = (attr, fn) => host.querySelectorAll(`[${attr}]`).forEach(el => {
+    el.onchange = () => { fn(insOf(el.getAttribute(attr)), el, pauseOf(el.getAttribute(attr))); recompute(); };
+  });
+  on("data-ins", (ins, el) => { ins.on = el.checked; });
+  on("data-ins-len", (ins, el) => { ins.lengths = Number(el.value); });
+  on("data-ins-stroke", (ins, el) => { ins.stroke = Number(el.value); });
+  on("data-ins-strokes", (ins, el) => { ins.strokes = Math.max(0, Math.min(99, parseInt(el.value, 10) || 0)); });
+  on("data-ins-pace", (ins, el, p) => {
+    const sec = parsePace(el.value);
+    ins.bad = sec == null; ins.paceText = el.value;
+    if (sec) { ins.paceSec = sec; ins.lengths = Math.min(ins.lengths, maxLengths(p, sec)); }
+  });
+}
+
+// Alle übrigen Pausen zum Nachtragen von Hand, unter "Details prüfen"
+function renderInserts() {
+  const rows = S.pauses.filter(p => !p.maybe);
+  $("insertCard").hidden = !rows.length;
+  $("insertRows").innerHTML = rows.map(pauseRow).join("");
+  bindPauseRows($("insertRows"));
+}
+
 function renderSummary() {
   const picks = selectedPicks();
   const parts = [];
   if (S.res && picks.length) parts.push(t("summary")(picks.length, S.res.delta, signed(S.res.delta), signed(S.res.meters)));
   if (S.lapStrokes.size) parts.push(t("summaryStroke")(S.lapStrokes.size));
-  const clean = !S.findings.length && !S.rows.some(isStrokeSuggestion);
+  if (S.res?.insN) parts.push(t("summaryInsert")(fmt.m(S.res.insMeters)));
+  const clean = isClean();
   $("summary").textContent = parts.length ? parts.join(" · ") : t(clean ? "summaryClean" : "summaryNone");
   $("summary").classList.toggle("clean", !parts.length && clean);
   $("exportBtn").disabled = !S.res;
@@ -586,6 +716,7 @@ function doExport() {
     dropHigh: sel.filter(([k, p]) => !p.on && byKey.get(k).conf === "high").length,
     addMedium: sel.filter(([k, p]) => p.on && byKey.get(k).conf === "medium").length,
     changedParts: sel.filter(([k, p]) => p.on && p.kind === "split" && p.parts !== byKey.get(k).k).length,
+    ins: S.res.insN, insM: S.res.insMeters,
   });
 
   renderDoneFile();
@@ -605,7 +736,8 @@ function backToFix() {
 
 function reset() {
   Object.assign(S, { name: "", buf: null, findings: [], picks: new Map(), rows: [], lapStrokes: new Map(),
-    before: null, after: null, res: null, view: "before", changed: new Set(), showAllStrokes: false });
+    before: null, after: null, res: null, view: "before", changed: new Set(), showAllStrokes: false,
+    swim: null, pauses: [], inserts: new Map() });
   $("fileInput").value = "";
   $("result").hidden = true; $("done").hidden = true; $("intro").hidden = false;
   $("tableWrap").hidden = true;
