@@ -13,7 +13,7 @@
   --accent: #00707f;
   --accent-ink: #ffffff;
   --accent-soft: #d8eff2;
-  --ok: #1d7f4e;
+  --ok: #146b3f;
   --ok-soft: #dcf2e6;
   --warn-bg: #fff1d6;
   --warn-ink: #7a4a00;
@@ -30,7 +30,7 @@
   --flag: #d9471a;
   --fixed: #1d7f4e;
   --grid: #dbe8ea;
-  --shade: var(--shade);
+  --shade: rgba(12, 42, 51, .14);
   --radius: 14px;
   --radius-sm: 10px;
 }
@@ -53,7 +53,7 @@
     --warn-ink: #ffcc80;
     --err-bg: #3b1715;
     --err-ink: #ff9b94;
-    --lane: #021015;
+    --lane: #4a8592;
     --tile: rgba(227, 242, 244, .05);
     --rope-a: #4cc9d8;
     --rope-b: #cfe9ee;
@@ -68,6 +68,8 @@
 
 /* --- Grundlagen und Browser-Flächen --- */
 * { box-sizing: border-box; }
+/* hidden gilt immer, auch gegen display-Regeln von Klassen */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--border2) var(--bg); accent-color: var(--accent); }
 body {
   margin: 0; background: var(--bg); color: var(--text); caret-color: var(--accent);
@@ -100,6 +102,7 @@ p, li { text-wrap: pretty; }
 
 h1 { font-size: clamp(27px, 4.4vw, 40px); line-height: 1.12; margin: 32px 0 12px; letter-spacing: -.025em; text-wrap: balance; max-width: 30ch; }
 h2 { font-size: 18px; margin: 0 0 8px; text-wrap: balance; }
+h3 { font-size: 16px; margin: 0; text-wrap: balance; }
 .lead { font-size: 17px; color: var(--text2); max-width: 62ch; margin: 0 0 26px; }
 
 /* --- Ablagefläche als Schwimmbahn: Fliesenraster, Bahnlinie mit T am Rand --- */
@@ -160,7 +163,17 @@ h2 { font-size: 18px; margin: 0 0 8px; text-wrap: balance; }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
 .btn:disabled { opacity: .45; cursor: default; }
 
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+/* Ergebnis in einem Satz, gleich unter dem Dateinamen */
+.verdict { margin: 0 0 18px; }
+.verdict h2 { font-size: clamp(22px, 3vw, 27px); line-height: 1.2; letter-spacing: -.015em; margin: 0 0 4px; max-width: 32ch; }
+.verdict h2:focus { outline: none; }
+.verdict h2.clean { color: var(--ok); }
+.verdict p { margin: 0; color: var(--text2); font-variant-numeric: tabular-nums; }
+.verdict p:empty { display: none; }
+
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+#detailsCard .tile { background: var(--surface); }
+#detailsCard .card-head { margin-top: 4px; }
 .tile { background: var(--surface); border-radius: var(--radius); padding: 12px 14px; }
 .tile .k { color: var(--text2); font-size: 13px; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
@@ -245,8 +258,22 @@ details[open] > summary::before { transform: translateY(-4px) rotate(45deg); }
 #summary.clean { color: var(--ok); }
 
 .done { margin-top: 28px; }
-.done .msg { margin: 12px 0 16px; }
-.done-end { font-weight: 600; margin: 14px 0 18px; }
+.done-head { display: flex; gap: 14px; align-items: flex-start; }
+.done-head h2 { font-size: clamp(22px, 3vw, 27px); line-height: 1.2; margin: 2px 0 4px; }
+.done-head p { margin: 0; }
+.done-mark { flex: none; width: 44px; height: 44px; fill: none; stroke-linecap: round; }
+.done-mark path { stroke: var(--ok); stroke-width: 4; }
+.done-mark path.wall { stroke: var(--lane); stroke-width: 3; }
+.done .msg { margin: 16px 0 20px; }
+.done h3 { margin-bottom: 2px; }
+/* Schritt 2 = Löschen in Garmin Connect, der einzige Schritt ohne Rückweg */
+.done-steps li:nth-child(2) { background: var(--warn-bg); color: var(--warn-ink); padding: 8px 12px; border-radius: var(--radius-sm); }
+.done-steps li:nth-child(2)::marker { color: var(--warn-ink); }
+.done-end {
+  display: flex; gap: 10px; align-items: center; margin: 18px 0 20px; padding: 12px 14px;
+  background: var(--ok-soft); border-radius: var(--radius-sm); font-weight: 650;
+}
+.done-end svg { flex: none; width: 24px; height: 24px; fill: none; stroke: var(--ok); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .done-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 #faq { margin: 44px 0 28px; }
@@ -269,8 +296,8 @@ footer a { color: var(--text2); }
   .tile .v { font-size: 20px; }
   .chart { height: 180px; }
   .drop { padding-top: 28px; }
-  .actionbar { padding: 8px 10px; gap: 6px; font-size: 14px; }
-  .actionbar .btn { width: 100%; padding: 9px 16px; }
+  .actionbar { padding: 8px 10px; gap: 6px; font-size: 13px; margin-bottom: 8px; }
+  .actionbar .btn { width: 100%; padding: 8px 16px; }
   .file-head { align-items: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {

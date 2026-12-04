@@ -28,7 +28,7 @@
       <input class="sr-only" type="file" id="fileInput" accept=".fit,.FIT,application/octet-stream">
       <svg class="drop-mark" viewBox="0 0 64 40" aria-hidden="true"><path d="M4 8h56M4 32h56" class="rope-line"/><path d="M10 22c7-7 11-7 18 0s11 7 18 0" class="wave"/><path d="M50 12v20M46 12h8M46 32h8" class="wall"/></svg>
       <span class="drop-main" id="dropMain" data-i18n="drop"></span>
-      <span class="drop-sub"><span data-i18n="dropOr"></span> <span class="btn-link" data-i18n="choose"></span></span>
+      <span class="drop-sub" id="dropSub"><span data-i18n="dropOr"></span> <span class="btn-link" data-i18n="choose"></span></span>
       <span class="drop-status" id="loadStatus" role="status" aria-live="polite"></span>
     </label>
     <p class="trust"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 9V6.5a4.5 4.5 0 0 1 9 0V9"/><rect x="3.5" y="9" width="13" height="8.5" rx="2"/></svg><span data-i18n="privacy"></span></p>
@@ -49,25 +49,13 @@
       <button class="btn ghost" id="newFileBtn" type="button" data-i18n="newFile"></button>
     </div>
 
-    <div class="tiles" id="tiles"></div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2 data-i18n="chartTitle"></h2>
-        <div class="seg" role="group" id="chartSeg" data-i18n-label="chartViews">
-          <button type="button" data-view="before" aria-pressed="true" data-i18n="before"></button>
-          <button type="button" data-view="after" aria-pressed="false" data-i18n="after"></button>
-        </div>
-      </div>
-      <div class="chart" id="chart"></div>
-      <div class="chart-foot">
-        <span class="hint" id="chartHint"></span>
-        <button class="btn-link small" id="tableBtn" type="button" aria-expanded="false" aria-controls="tableWrap"></button>
-      </div>
-      <div class="table-wrap" id="tableWrap" hidden></div>
+    <!-- Ergebnis in einem Satz; bekommt nach dem Laden den Fokus -->
+    <div class="verdict">
+      <h2 id="verdict" tabindex="-1"></h2>
+      <p id="verdictSub"></p>
     </div>
 
-    <div class="card">
+    <div class="card" id="findingsCard">
       <h2 data-i18n="findingsTitle"></h2>
       <p class="hint" id="findingsHint"></p>
       <div class="list" id="findings"></div>
@@ -81,6 +69,25 @@
       <div class="list" id="strokeRest" hidden></div>
     </details>
 
+    <!-- Kennzahlen und Diagramm zum Nachprüfen; offen, wenn es unsichere Fundstellen gibt -->
+    <details class="card secondary" id="detailsCard">
+      <summary><span class="sum-title" data-i18n="detailsTitle"></span> <span class="sum-note" data-i18n="detailsNote"></span></summary>
+      <div class="tiles" id="tiles"></div>
+      <div class="card-head">
+        <h3 data-i18n="chartTitle"></h3>
+        <div class="seg" role="group" id="chartSeg" data-i18n-label="chartViews">
+          <button type="button" data-view="before" aria-pressed="true" data-i18n="before"></button>
+          <button type="button" data-view="after" aria-pressed="false" data-i18n="after"></button>
+        </div>
+      </div>
+      <div class="chart" id="chart"></div>
+      <div class="chart-foot">
+        <span class="hint" id="chartHint"></span>
+        <button class="btn-link small" id="tableBtn" type="button" aria-expanded="false" aria-controls="tableWrap"></button>
+      </div>
+      <div class="table-wrap" id="tableWrap" hidden></div>
+    </details>
+
     <div class="actionbar">
       <p class="msg err" id="fixErr" role="alert" hidden></p>
       <span id="summary" aria-live="polite"></span>
@@ -90,11 +97,20 @@
 
   <section id="done" hidden>
     <div class="card done">
-      <h2 tabindex="-1" data-i18n="doneTitle"></h2>
-      <p id="doneFile"></p>
-      <p class="msg safe" data-i18n="doneSafe"></p>
-      <ol data-i18n-list="doneSteps"></ol>
-      <p class="done-end" data-i18n="doneEnd"></p>
+      <div class="done-head">
+        <svg class="done-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M4 20h26M30 10v20"/><path d="M36 6v28" class="wall"/></svg>
+        <div>
+          <h2 tabindex="-1" data-i18n="doneTitle"></h2>
+          <p id="doneFile"></p>
+          <button class="btn-link small" id="againBtn" type="button" data-i18n="downloadAgain"></button>
+        </div>
+      </div>
+      <p class="msg info" data-i18n="doneSafe"></p>
+      <h3 data-i18n="doneStepsTitle"></h3>
+      <!-- Schritt 2 (Löschen) ist der einzige ohne Rückweg und wird in style.css hervorgehoben -->
+      <ol class="done-steps" data-i18n-list="doneSteps"></ol>
+      <p class="hint" data-i18n="doneOther"></p>
+      <p class="done-end"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="doneEnd"></span></p>
       <div class="done-actions">
         <button class="btn" id="backBtn" type="button" data-i18n="backToFix"></button>
         <button class="btn ghost" id="anotherBtn" type="button" data-i18n="another"></button>

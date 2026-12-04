@@ -98,11 +98,18 @@ function applyI18n() {
   document.querySelectorAll("[data-i18n-label]").forEach(el => el.setAttribute("aria-label", t(el.dataset.i18nLabel)));
   $("langBtn").textContent = t("langSwitch");
   $("langBtn").lang = LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
-  $("mobileHint").hidden = !MOBILE.matches;
+  applyTouch();
   updateTableBtn();
   if (SOURCE_URL) { $("sourceLink").href = SOURCE_URL; $("sourceWrap").hidden = false; }
   if (PRIVACY_URL) { $("privacyLinkA").href = PRIVACY_URL; $("privacyWrap").hidden = false; }
   if (S.buf) render();
+}
+
+// Am Handy gibt es nichts zu ziehen: dann heißt die Ablagefläche "auswählen"
+function applyTouch() {
+  $("mobileHint").hidden = !MOBILE.matches;
+  $("dropMain").textContent = t(MOBILE.matches ? "dropTouch" : "drop");
+  $("dropSub").hidden = MOBILE.matches;
 }
 
 // =====================================================================
@@ -176,8 +183,18 @@ function handleBuffer(name, buf) {
 
   $("intro").hidden = true; $("done").hidden = true; $("result").hidden = false;
   S.showAllStrokes = false;
+  // Unsichere Fundstellen brauchen das Diagramm zum Nachprüfen
+  $("detailsCard").open = S.findings.some(f => f.conf === "medium");
   recompute();
+  showView("result");
+}
+
+// Nach jedem Ansichtswechsel nach oben und den Fokus auf die Überschrift,
+// damit Tastatur und Screenreader nicht im ausgeblendeten Teil hängen bleiben
+function showView(id) {
   window.scrollTo({ top: 0 });
+  const target = { result: $("verdict"), done: $("done").querySelector("h2"), intro: $("fileInput") }[id];
+  target.focus({ preventScroll: true });
 }
 
 // Anzeige-Modell einer Datei: Kennzahlen und aktive Bahnen mit Intervall
@@ -229,6 +246,7 @@ function recompute() {
 // =====================================================================
 function render() {
   renderHead();
+  renderVerdict();
   renderTiles();
   renderChart();
   renderFindings();
@@ -242,6 +260,36 @@ function renderHead() {
   const watch = d && d.manufacturer === core.MANUFACTURER_GARMIN ? "Garmin" : t("unknownDevice");
   $("fileDev").textContent = [`${t("device")}: ${watch}`, t("poolOf", { n: nf(0, 1).format(S.before.poolLen) }),
     hms(S.before.sum.stats.elapsed)].join(" · ");
+}
+
+// Ergebnis in einem Satz: eine eindeutige Fundstelle wird direkt benannt
+function verdictText() {
+  const v = t("verdict"), fs = S.findings, no = S.before.no, f = fs[0];
+  if (!fs.length) {
+    const n = S.rows.filter(isStrokeSuggestion).length;
+    return n ? v.strokeOnly(n) : v.clean;
+  }
+  if (fs.length === 1 && f.conf === "high") {
+    return f.kind === "merge" ? v.merge(no.get(f.idx), no.get(f.idx2)) : v.split(no.get(f.idx), S.picks.get(f.key).parts);
+  }
+  return v.many(fs.length, fs.filter(x => x.conf === "medium").length);
+}
+
+function verdictSub() {
+  const b = S.before, a = S.after;
+  if (a && a.lengths.length !== b.lengths.length) {
+    return t("verdictAfter")(fmt.m(b.sum.stats.dist), fmt.m(a.sum.stats.dist), fmt.n(b.lengths.length), fmt.n(a.lengths.length));
+  }
+  if (a) return "";
+  return S.findings.length || S.rows.some(isStrokeSuggestion) ? t("verdictPick") : t("verdictClean");
+}
+
+function renderVerdict() {
+  const clean = !S.findings.length && !S.rows.some(isStrokeSuggestion);
+  $("verdict").textContent = verdictText();
+  $("verdict").classList.toggle("clean", clean);
+  $("verdictSub").textContent = verdictSub();
+  $("findingsCard").hidden = !S.findings.length;
 }
 
 // Kennzahl mit Wert vorher und - wenn sich etwas ändert - nachher
@@ -268,16 +316,15 @@ function flaggedIdx() {
 }
 
 // Bahnen der Nachher-Ansicht, die es vorher so nicht gab: beide Listen der
-// Reihe nach vergleichen und nach einer Abweichung wieder aufsetzen.
+// Reihe nach vergleichen. Findet sich eine Bahn ein paar Plätze weiter in der
+// alten Liste, wurden die übersprungenen ersetzt und es geht dort weiter.
 function changedLengths(before, after) {
   const same = (a, b) => a && b && Math.abs(a.dur - b.dur) < 0.01 && a.strokes === b.strokes && a.stroke === b.stroke;
   const changed = new Set();
   let i = 0;
   after.forEach(l => {
-    if (same(before[i], l)) { i++; return; }
-    changed.add(l.idx);
-    const next = [1, 2, 3].map(k => i + k).find(k => same(before[k], l));
-    if (next != null) i = next + 1;
+    const k = [0, 1, 2, 3].find(d => same(before[i + d], l));
+    if (k == null) changed.add(l.idx); else i += k + 1;
   });
   return changed;
 }
@@ -300,13 +347,14 @@ function renderChart() {
   // Gleicher Maßstab vorher und nachher, sonst springt die Skala beim Umschalten
   const maxDur = Math.max(...S.before.lengths.map(d => d.dur), ...(S.after ? S.after.lengths.map(d => d.dur) : []));
   $("chartHint").textContent = chartHint(showAfter, flags);
-  drawBars($("chart"), data, { marked, cls: showAfter ? "fixed" : "flag", maxDur });
+  drawBars($("chart"), data, { marked, cls: showAfter ? "fixed" : "flag", maxDur,
+    ariaKey: showAfter ? "chartAriaChanged" : "chartAriaFlag" });
   if (!$("tableWrap").hidden) renderTable(data, marked, showAfter ? "fixed" : "flag");
 }
 
 // Ein Wert, ein Balken pro Bahn; markierte Bahnen (Fundstellen vorher,
 // Änderungen nachher) in eigener Farbe mit Marker darüber. Lücken trennen die Intervalle.
-function drawBars(host, data, { marked: flags, cls, maxDur }) {
+function drawBars(host, data, { marked: flags, cls, maxDur, ariaKey }) {
   const W = host.clientWidth || 600, H = host.clientHeight || 220;
   const padL = 34, padR = 4, padT = 22, padB = 4;
   const plotW = W - padL - padR, plotH = H - padT - padB, base = padT + plotH;
@@ -323,36 +371,38 @@ function drawBars(host, data, { marked: flags, cls, maxDur }) {
   const r = Math.min(4, bw / 2);
 
   const list = data.filter(d => flags.has(d.idx)).map(d => d.no).join(", ");
-  const label = t("chartAria", { n }) + (list ? ", " + t("chartAriaFlag", { list }) : "");
+  const label = t("chartAria", { n }) + (list ? ", " + t(ariaKey, { list }) : "");
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
   for (let v = 0; v <= top; v += step) {
     svg += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>` +
       `<text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v}${v === top ? " s" : ""}</text>`;
   }
   let x = padL;
-  const marks = [], centers = [];
+  const marks = [], centers = [], tops = [];
   data.forEach((d, i) => {
     if (i && d.lap !== data[i - 1].lap) x += breakGap;
     const yy = Math.min(y(d.dur), base - 1), h = base - yy, rr = Math.min(r, h);
     const flag = flags.has(d.idx);
     svg += `<path class="bar${flag ? " " + cls : ""}" data-idx="${d.idx}" d="M${x},${base}V${yy + rr}` +
       `Q${x},${yy} ${x + rr},${yy}H${x + bw - rr}Q${x + bw},${yy} ${x + bw},${yy + rr}V${base}Z"/>`;
-    centers.push(x + bw / 2);
-    if (flag) marks.push({ cx: x + bw / 2, yy, no: d.no });
+    centers.push(x + bw / 2); tops.push(yy);
+    if (flag) marks.push({ cx: x + bw / 2, i, no: d.no });
     x += bw + gap;
   });
-  svg += markers(marks, cls) + `</svg>`;
+  svg += markers(marks, cls, tops) + `</svg>`;
   host.innerHTML = svg;
   bindChartTip(host, data, centers, W, flags);
 }
 
-// Marker immer, Beschriftung nur wo Platz ist
-function markers(marks, cls) {
+// Marker immer, Beschriftung nur wo Platz ist. Beides sitzt über dem höchsten
+// Nachbarbalken, damit die Zahl nicht in benachbarte Balken läuft.
+function markers(marks, cls, tops) {
   let out = "", lastX = -Infinity;
   for (const m of marks) {
-    out += `<path class="mark ${cls}" d="M${m.cx - 4},${m.yy - 9}h8l-4,6z"/>`;
+    const yy = Math.min(...tops.slice(Math.max(0, m.i - 3), m.i + 4));
+    out += `<path class="mark ${cls}" d="M${m.cx - 4},${yy - 9}h8l-4,6z"/>`;
     if (m.cx - lastX > 26) {
-      out += `<text class="mark-label" x="${m.cx}" y="${m.yy - 12}" text-anchor="middle">${m.no}</text>`;
+      out += `<text class="mark-label" x="${m.cx}" y="${yy - 12}" text-anchor="middle">${m.no}</text>`;
       lastX = m.cx;
     }
   }
@@ -405,15 +455,12 @@ function findingCard(f) {
   const head = f.kind === "merge"
     ? t("lengthsNM", { a: no.get(f.idx), b: no.get(f.idx2) }) : t("lengthN", { n: no.get(f.idx) });
   const detail = (f.kind === "merge" ? t("detailPhantom") : t("detailMissed"))(f, fmt);
-  const action = f.kind === "merge"
-    ? `<span>${t("mergeAction")}</span>`
-    : `<label>${t("splitInto")} <input type="number" min="2" max="8" value="${p.parts}" data-parts="${f.key}"` +
-      ` aria-describedby="help-${f.key}"> ${t("splitLengths")}</label><span class="help" id="help-${f.key}">${t("splitHelp")}</span>`;
+  const action = f.kind === "merge" ? `<span>${t("mergeAction")}</span>` : splitControl(f, p);
   const at = t("at", { m: fmt.m((no.get(f.idx) - 1) * S.before.poolLen) });
   return `<div class="item${p.on ? " on" : ""}" data-key="${f.key}" data-idx="${f.idx}">
     <input type="checkbox" id="pick-${f.key}" ${p.on ? "checked" : ""} data-pick="${f.key}">
     <label class="head" for="pick-${f.key}"><span class="kind">${t(f.kind === "merge" ? "phantom" : "missed")}</span>
-      · ${head} · ${t("lap", { n: S.before.lapNo.get(f.lapIdx) })} · ${strokeName(f.stroke)}
+      · ${head} · ${t("lap", { n: S.before.lapNo.get(f.lapIdx) })}
       <span class="badge ${f.conf}">${t(f.conf)}</span></label>
     <div class="sub">${at} · ${detail}</div>
     <div class="sub">${t("basis")[f.basis] || ""}</div>
@@ -421,9 +468,20 @@ function findingCard(f) {
   </div>`;
 }
 
+// Aufteilen als Auswahl statt freiem Zahlenfeld
+const SPLIT_CHOICES = [2, 3, 4, 5, 6];
+
+function splitControl(f, p) {
+  const opts = [...new Set([...SPLIT_CHOICES, p.parts])].sort((a, b) => a - b)
+    .map(n => `<option value="${n}" ${n === p.parts ? "selected" : ""}>${n}</option>`).join("");
+  return `<label>${t("splitInto")} <select data-parts="${f.key}" aria-describedby="help-${f.key}">${opts}</select> ` +
+    `${t("splitLengths")}</label><span class="help" id="help-${f.key}">${t("splitHelp")}</span>`;
+}
+
 function renderFindings() {
   const host = $("findings");
-  $("findingsHint").textContent = S.findings.length ? t("findingsHint") : t("noFindings");
+  const medium = S.findings.some(f => f.conf === "medium");
+  $("findingsHint").textContent = t("findingsHint") + (medium ? " " + t("findingsHintMedium") : "");
   host.innerHTML = S.findings.map(findingCard).join("");
   host.querySelectorAll("[data-pick]").forEach(cb => cb.onchange = () => {
     S.picks.get(cb.dataset.pick).on = cb.checked; recompute();
@@ -458,7 +516,7 @@ function strokeRow(row) {
   return `<div class="item stroke${cur != null ? " on" : ""}">
     <div class="head">${lapName} · ${row.n} ${t("lengths")}</div>
     <div class="sub">${t("detected")}: ${mix}</div>
-    <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(lapName)}">
+    <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(t("strokeFor", { lap: lapName }))}">
       <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
 }
 
@@ -483,7 +541,7 @@ function renderStrokes() {
 function renderSummary() {
   const picks = selectedPicks();
   const parts = [];
-  if (S.res && picks.length) parts.push(t("summary")(picks.length, signed(S.res.delta), signed(S.res.meters)));
+  if (S.res && picks.length) parts.push(t("summary")(picks.length, S.res.delta, signed(S.res.delta), signed(S.res.meters)));
   if (S.lapStrokes.size) parts.push(t("summaryStroke")(S.lapStrokes.size));
   const clean = !S.findings.length && !S.rows.some(isStrokeSuggestion);
   $("summary").textContent = parts.length ? parts.join(" · ") : t(clean ? "summaryClean" : "summaryNone");
@@ -494,13 +552,19 @@ function renderSummary() {
 // =====================================================================
 //  Export
 // =====================================================================
-function doExport() {
-  if (!S.res) return;
-  const name = S.name.replace(/\.fit$/i, "") + OUT_SUFFIX;
+const outName = () => S.name.replace(/\.fit$/i, "") + OUT_SUFFIX;
+
+function download() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([S.res.bytes], { type: "application/octet-stream" }));
-  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  a.download = outName(); document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+function doExport() {
+  if (!S.res) return;
+  const name = outName();
+  download();
 
   const picks = selectedPicks();
   const byKey = new Map(S.findings.map(f => [f.key, f]));
@@ -519,14 +583,13 @@ function doExport() {
 
   $("doneFile").innerHTML = t("doneFile", { name: esc(name) });
   $("result").hidden = true; $("done").hidden = false;
-  window.scrollTo({ top: 0 });
-  $("done").querySelector("h2").focus();
+  showView("done");
 }
 
 // Vom Fertig-Schritt zurück zur Auswahl, ohne sie zu verlieren
 function backToFix() {
   $("done").hidden = true; $("result").hidden = false;
-  window.scrollTo({ top: 0 });
+  showView("result");
 }
 
 function reset() {
@@ -537,7 +600,7 @@ function reset() {
   $("tableWrap").hidden = true;
   $("fixErr").hidden = true;
   updateTableBtn();
-  window.scrollTo({ top: 0 });
+  showView("intro");
 }
 
 // =====================================================================
@@ -556,6 +619,9 @@ document.addEventListener("drop", e => {
 $("newFileBtn").onclick = reset;
 $("anotherBtn").onclick = reset;
 $("backBtn").onclick = backToFix;
+$("againBtn").onclick = () => { if (S.res) download(); };
+// Zugeklappt hat das Diagramm keine Breite: beim Aufklappen neu zeichnen
+$("detailsCard").addEventListener("toggle", e => { if (e.target.open && S.buf) renderChart(); });
 $("strokeMore").onclick = () => { S.showAllStrokes = !S.showAllStrokes; renderStrokes(); };
 $("exportBtn").onclick = doExport;
 $("chartSeg").onclick = e => {
@@ -581,7 +647,7 @@ $("langBtn").onclick = () => {
 $("howGet").addEventListener("toggle", e => { if (e.target.open) track("guide"); });
 document.addEventListener("pointerdown", e => { if (!e.target.closest("#chart")) hideTip(); });
 window.addEventListener("scroll", hideTip, { passive: true });
-MOBILE.addEventListener("change", () => { $("mobileHint").hidden = !MOBILE.matches; });
+MOBILE.addEventListener("change", applyTouch);
 let rT;
 window.addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { if (S.buf) renderChart(); }, 120); });
 
