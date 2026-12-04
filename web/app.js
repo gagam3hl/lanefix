@@ -103,6 +103,7 @@ function applyI18n() {
   if (SOURCE_URL) { $("sourceLink").href = SOURCE_URL; $("sourceWrap").hidden = false; }
   if (PRIVACY_URL) { $("privacyLinkA").href = PRIVACY_URL; $("privacyWrap").hidden = false; }
   if (S.buf) render();
+  if (!$("done").hidden) renderDoneFile();
 }
 
 // Am Handy gibt es nichts zu ziehen: dann heißt die Ablagefläche "auswählen"
@@ -193,7 +194,7 @@ function handleBuffer(name, buf) {
 // damit Tastatur und Screenreader nicht im ausgeblendeten Teil hängen bleiben
 function showView(id) {
   window.scrollTo({ top: 0 });
-  const target = { result: $("verdict"), done: $("done").querySelector("h2"), intro: $("fileInput") }[id];
+  const target = { result: $("verdict"), done: $("done").querySelector("h1"), intro: $("fileInput") }[id];
   target.focus({ preventScroll: true });
 }
 
@@ -452,8 +453,7 @@ function renderTable(data, flags, cls) {
 
 function findingCard(f) {
   const p = S.picks.get(f.key), no = S.before.no;
-  const head = f.kind === "merge"
-    ? t("lengthsNM", { a: no.get(f.idx), b: no.get(f.idx2) }) : t("lengthN", { n: no.get(f.idx) });
+  const head = findingName(f);
   const detail = (f.kind === "merge" ? t("detailPhantom") : t("detailMissed"))(f, fmt);
   const action = f.kind === "merge" ? `<span>${t("mergeAction")}</span>` : splitControl(f, p);
   const at = t("at", { m: fmt.m((no.get(f.idx) - 1) * S.before.poolLen) });
@@ -509,13 +509,21 @@ function isStrokeSuggestion(row) {
   return Math.max(...row.counts.values()) / row.n >= STROKE_MAJORITY;
 }
 
+// Bezeichnung einer Fundstelle wie in ihrer Überschrift: "Bahn 109" oder "Bahnen 50 + 51"
+function findingName(f) {
+  const no = S.before.no;
+  return f.kind === "merge" ? t("lengthsNM", { a: no.get(f.idx), b: no.get(f.idx2) }) : t("lengthN", { n: no.get(f.idx) });
+}
+
 function strokeRow(row) {
+  const f = S.findings.find(x => x.lapIdx === row.lapIdx);
+  const belongs = f ? `<div class="sub belongs">${t("strokeFinding", { what: findingName(f) })}</div>` : "";
   const mix = [...row.counts].sort((a, b) => b[1] - a[1]).map(([s, c]) => `${c}× ${strokeName(s)}`).join(" · ");
   const cur = S.lapStrokes.get(row.lapIdx), lapName = t("lap", { n: S.before.lapNo.get(row.lapIdx) });
   const opts = STROKE_CHOICES.map(s => `<option value="${s}" ${cur === s ? "selected" : ""}>${strokeName(s)}</option>`).join("");
   return `<div class="item stroke${cur != null ? " on" : ""}">
     <div class="head">${lapName} · ${row.n} ${t("lengths")}</div>
-    <div class="sub">${t("detected")}: ${mix}</div>
+    <div class="sub">${t("detected")}: ${mix}</div>${belongs}
     <div class="act"><select data-lap="${row.lapIdx}" aria-label="${esc(t("strokeFor", { lap: lapName }))}">
       <option value="">${t("unchanged")}</option>${opts}</select></div></div>`;
 }
@@ -563,7 +571,6 @@ function download() {
 
 function doExport() {
   if (!S.res) return;
-  const name = outName();
   download();
 
   const picks = selectedPicks();
@@ -581,9 +588,13 @@ function doExport() {
     changedParts: sel.filter(([k, p]) => p.on && p.kind === "split" && p.parts !== byKey.get(k).k).length,
   });
 
-  $("doneFile").innerHTML = t("doneFile", { name: esc(name) });
+  renderDoneFile();
   $("result").hidden = true; $("done").hidden = false;
   showView("done");
+}
+
+function renderDoneFile() {
+  $("doneFile").innerHTML = t("doneFile", { name: esc(outName()) });
 }
 
 // Vom Fertig-Schritt zurück zur Auswahl, ohne sie zu verlieren

@@ -7,7 +7,7 @@
   --surface: #ffffff;
   --surface2: #e3eef0;
   --border: #d3e2e5;
-  --border2: #a9c3c9;
+  --border2: #6f8f97;
   --text: #0c2a33;
   --text2: #46636c;
   --accent: #00707f;
@@ -41,7 +41,7 @@
     --surface: #0b2730;
     --surface2: #11333d;
     --border: #1b4350;
-    --border2: #2d5d6b;
+    --border2: #5f8b97;
     --text: #e3f2f4;
     --text2: #93b4bc;
     --accent: #4cc9d8;
@@ -70,7 +70,7 @@
 * { box-sizing: border-box; }
 /* hidden gilt immer, auch gegen display-Regeln von Klassen */
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--border2) var(--bg); accent-color: var(--accent); }
+html { scroll-padding-bottom: 110px; -webkit-text-size-adjust: 100%; scrollbar-color: var(--border2) var(--bg); accent-color: var(--accent); }
 body {
   margin: 0; background: var(--bg); color: var(--text); caret-color: var(--accent);
   font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -79,7 +79,7 @@ body {
 main, .top, footer { max-width: 920px; margin: 0 auto; padding: 0 20px; }
 a { color: var(--accent); text-underline-offset: .18em; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-h2[tabindex="-1"]:focus { outline: none; }
+[tabindex="-1"]:focus { outline: none; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
@@ -101,8 +101,8 @@ p, li { text-wrap: pretty; }
 }
 
 h1 { font-size: clamp(27px, 4.4vw, 40px); line-height: 1.12; margin: 32px 0 12px; letter-spacing: -.025em; text-wrap: balance; max-width: 30ch; }
-h2 { font-size: 18px; margin: 0 0 8px; text-wrap: balance; }
-h3 { font-size: 16px; margin: 0; text-wrap: balance; }
+h2 { font-size: 21px; line-height: 1.25; margin: 0 0 8px; letter-spacing: -.01em; text-wrap: balance; }
+h3 { font-size: 18px; line-height: 1.3; margin: 0; text-wrap: balance; }
 .lead { font-size: 17px; color: var(--text2); max-width: 62ch; margin: 0 0 26px; }
 
 /* --- Ablagefläche als Schwimmbahn: Fliesenraster, Bahnlinie mit T am Rand --- */
@@ -118,7 +118,8 @@ h3 { font-size: 16px; margin: 0; text-wrap: balance; }
 .drop::before { right: 12%; bottom: 15px; width: 6px; height: 24px; }
 .drop:hover, .drop.drag { border-color: var(--accent); }
 .drop.drag { background-color: var(--accent-soft); }
-.drop:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* Rahmen nur bei Tastatur, nicht wenn "Andere Datei" per Maus den Fokus hierher setzt */
+.drop:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
 .drop.busy { cursor: progress; }
 .drop.busy .drop-main, .drop.busy .drop-sub { opacity: .45; }
 .drop-mark { width: 76px; height: 48px; margin-bottom: 2px; }
@@ -165,9 +166,8 @@ h3 { font-size: 16px; margin: 0; text-wrap: balance; }
 
 /* Ergebnis in einem Satz, gleich unter dem Dateinamen */
 .verdict { margin: 0 0 18px; }
-.verdict h2 { font-size: clamp(22px, 3vw, 27px); line-height: 1.2; letter-spacing: -.015em; margin: 0 0 4px; max-width: 32ch; }
-.verdict h2:focus { outline: none; }
-.verdict h2.clean { color: var(--ok); }
+.verdict h1 { font-size: clamp(26px, 3.4vw, 32px); line-height: 1.18; letter-spacing: -.02em; margin: 0 0 6px; max-width: 32ch; }
+.verdict h1.clean { color: var(--ok); }
 .verdict p { margin: 0; color: var(--text2); font-variant-numeric: tabular-nums; }
 .verdict p:empty { display: none; }
 
@@ -244,6 +244,8 @@ details > summary::-webkit-details-marker { display: none; }
 details > summary::before { content: ""; flex: none; width: 7px; height: 7px; border: solid var(--text2); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(-45deg); transition: transform .15s; }
 details[open] > summary::before { transform: translateY(-4px) rotate(45deg); }
 .secondary[open] summary { margin-bottom: 10px; }
+.sum-title { font-size: 18px; }
+.item .sub.belongs { color: var(--flag); font-weight: 600; }
 .sum-note { color: var(--text2); font-size: 14px; font-weight: 500; }
 #strokeMore { margin-top: 6px; }
 
@@ -259,13 +261,14 @@ details[open] > summary::before { transform: translateY(-4px) rotate(45deg); }
 
 .done { margin-top: 28px; }
 .done-head { display: flex; gap: 14px; align-items: flex-start; }
-.done-head h2 { font-size: clamp(22px, 3vw, 27px); line-height: 1.2; margin: 2px 0 4px; }
+.done-head h1 { font-size: clamp(26px, 3.4vw, 32px); line-height: 1.18; letter-spacing: -.02em; margin: 2px 0 6px; }
 .done-head p { margin: 0; }
 .done-mark { flex: none; width: 44px; height: 44px; fill: none; stroke-linecap: round; }
-.done-mark path { stroke: var(--ok); stroke-width: 4; }
-.done-mark path.wall { stroke: var(--lane); stroke-width: 3; }
+.done-mark path { stroke: var(--ok); stroke-width: 3.5; stroke-linejoin: round; }
 .done .msg { margin: 16px 0 20px; }
-.done h3 { margin-bottom: 2px; }
+.done h2 { font-size: 18px; margin-bottom: 10px; }
+.done-connect { margin: 0 0 6px; }
+.btn.primary.link { display: inline-block; text-decoration: none; }
 /* Schritt 2 = Löschen in Garmin Connect, der einzige Schritt ohne Rückweg */
 .done-steps li:nth-child(2) { background: var(--warn-bg); color: var(--warn-ink); padding: 8px 12px; border-radius: var(--radius-sm); }
 .done-steps li:nth-child(2)::marker { color: var(--warn-ink); }

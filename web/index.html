@@ -25,7 +25,7 @@
 
     <label class="drop" id="drop">
       <!-- Nur optisch versteckt: so bleibt die Auswahl per Tastatur und Screenreader erreichbar -->
-      <input class="sr-only" type="file" id="fileInput" accept=".fit,.FIT,application/octet-stream">
+      <input class="sr-only" type="file" id="fileInput" data-i18n-label="dropTouch" accept=".fit,.FIT,application/octet-stream">
       <svg class="drop-mark" viewBox="0 0 64 40" aria-hidden="true"><path d="M4 8h56M4 32h56" class="rope-line"/><path d="M10 22c7-7 11-7 18 0s11 7 18 0" class="wave"/><path d="M50 12v20M46 12h8M46 32h8" class="wall"/></svg>
       <span class="drop-main" id="dropMain" data-i18n="drop"></span>
       <span class="drop-sub" id="dropSub"><span data-i18n="dropOr"></span> <span class="btn-link" data-i18n="choose"></span></span>
@@ -51,7 +51,7 @@
 
     <!-- Ergebnis in einem Satz; bekommt nach dem Laden den Fokus -->
     <div class="verdict">
-      <h2 id="verdict" tabindex="-1"></h2>
+      <h1 id="verdict" tabindex="-1"></h1>
       <p id="verdictSub"></p>
     </div>
 
@@ -60,14 +60,6 @@
       <p class="hint" id="findingsHint"></p>
       <div class="list" id="findings"></div>
     </div>
-
-    <details class="card secondary" id="strokeCard" hidden>
-      <summary><span class="sum-title" data-i18n="strokeTitle"></span> <span class="sum-note" id="strokeNote"></span></summary>
-      <p class="hint" data-i18n="strokeHint"></p>
-      <div class="list" id="strokeRows"></div>
-      <button class="btn-link small" id="strokeMore" type="button" hidden></button>
-      <div class="list" id="strokeRest" hidden></div>
-    </details>
 
     <!-- Kennzahlen und Diagramm zum Nachprüfen; offen, wenn es unsichere Fundstellen gibt -->
     <details class="card secondary" id="detailsCard">
@@ -88,6 +80,14 @@
       <div class="table-wrap" id="tableWrap" hidden></div>
     </details>
 
+    <details class="card secondary" id="strokeCard" hidden>
+      <summary><span class="sum-title" data-i18n="strokeTitle"></span> <span class="sum-note" id="strokeNote"></span></summary>
+      <p class="hint" data-i18n="strokeHint"></p>
+      <div class="list" id="strokeRows"></div>
+      <button class="btn-link small" id="strokeMore" type="button" hidden></button>
+      <div class="list" id="strokeRest" hidden></div>
+    </details>
+
     <div class="actionbar">
       <p class="msg err" id="fixErr" role="alert" hidden></p>
       <span id="summary" aria-live="polite"></span>
@@ -98,15 +98,16 @@
   <section id="done" hidden>
     <div class="card done">
       <div class="done-head">
-        <svg class="done-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M4 20h26M30 10v20"/><path d="M36 6v28" class="wall"/></svg>
+        <svg class="done-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 6v19M12 18l8 8 8-8M8 33h24"/></svg>
         <div>
-          <h2 tabindex="-1" data-i18n="doneTitle"></h2>
+          <h1 tabindex="-1" data-i18n="doneTitle"></h1>
           <p id="doneFile"></p>
           <button class="btn-link small" id="againBtn" type="button" data-i18n="downloadAgain"></button>
         </div>
       </div>
       <p class="msg info" data-i18n="doneSafe"></p>
-      <h3 data-i18n="doneStepsTitle"></h3>
+      <h2 data-i18n="doneStepsTitle"></h2>
+      <p class="done-connect"><a class="btn primary link" href="https://connect.garmin.com/" target="_blank" rel="noopener" data-i18n="openConnect"></a></p>
       <!-- Schritt 2 (Löschen) ist der einzige ohne Rückweg und wird in style.css hervorgehoben -->
       <ol class="done-steps" data-i18n-list="doneSteps"></ol>
       <p class="hint" data-i18n="doneOther"></p>
