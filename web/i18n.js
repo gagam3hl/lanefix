@@ -4,6 +4,7 @@
 export const STRINGS = {
   de: {
     title: "LaneFix – Bahnen beim Schwimmen korrigieren",
+    desc: "Verpasste Wenden und falsche Bahnen in Garmin-Schwimmeinheiten finden und korrigieren – direkt im Browser, ohne Upload.",
     tagline: "Verpasste Wenden und falsche Bahnen in Garmin-Schwimmeinheiten finden und korrigieren",
     lead: "Deine Uhr hat eine Wende verpasst oder mitten im Becken eine erkannt? LaneFix findet solche Bahnen in der FIT-Datei, korrigiert Distanz, Bahnen, Züge und SWOLF und gibt dir eine saubere Datei für Garmin Connect zurück.",
     drop: "FIT-Datei hierher ziehen",
@@ -105,6 +106,7 @@ export const STRINGS = {
 
   en: {
     title: "LaneFix – fix pool swim lengths",
+    desc: "Find and fix missed turns and wrong lengths in Garmin pool swims – right in your browser, no upload.",
     tagline: "Find and fix missed turns and wrong lengths in Garmin pool swims",
     lead: "Your watch missed a turn or counted one in the middle of the pool? LaneFix finds those lengths in the FIT file, fixes distance, lengths, strokes and SWOLF, and gives you a clean file for Garmin Connect.",
     drop: "Drop your FIT file here",

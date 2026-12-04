@@ -86,6 +86,7 @@ const strokeName = s => (s != null && t("strokes")[s]) || "–";
 function applyI18n() {
   document.documentElement.lang = lang;
   document.title = t("title");
+  document.querySelector('meta[name="description"]')?.setAttribute("content", t("desc"));
   document.querySelectorAll("[data-i18n]").forEach(el => { el.innerHTML = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-list]").forEach(el => {
     el.innerHTML = t(el.dataset.i18nList).map(li => `<li>${li}</li>`).join("");
@@ -465,6 +466,8 @@ $("langBtn").onclick = () => {
   lang = LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
   t = makeT(lang);
   try { localStorage.setItem("lang", lang); } catch (e) { /* privat */ }
+  // Sprache auch in der Adresse festhalten, sonst gewinnt beim Neuladen ein altes ?lang=
+  history.replaceState(null, "", "?lang=" + lang);
   applyI18n();
   track("lang", { to: lang });
 };
